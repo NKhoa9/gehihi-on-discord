@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { Client, GatewayIntentBits, Partials, ActivityType, REST, Routes, SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, MessageFlags, AttachmentBuilder, Collection } from "discord.js";
+import { Client, GatewayIntentBits, Partials, ActivityType, REST, Routes, SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, MessageFlags, AttachmentBuilder, Collection, ApplicationIntegrationType, InteractionContextType, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle } from "discord.js";
 import fs from "fs";
 import path from "path";
 import { joinAndStartLive, leaveLive } from "./voice.js";
@@ -117,6 +117,26 @@ const commands = [
   new SlashCommandBuilder()
     .setName("ping")
     .setDescription("Check if the bot is alive"),
+  new SlashCommandBuilder()
+    .setName("chat")
+    .setDescription("Chat with the bot (works even in servers where the bot isn't present)")
+    .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)
+    .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel)
+    .addStringOption(option =>
+      option.setName("message")
+        .setDescription("Your message to the bot")
+        .setRequired(true)
+    )
+    .addAttachmentOption(option =>
+      option.setName("attachment")
+        .setDescription("Optional image, audio, video, or text/code file")
+        .setRequired(false)
+    )
+    .addBooleanOption(option =>
+      option.setName("ephemeral")
+        .setDescription("Only show the response to you (default: false)")
+        .setRequired(false)
+    ),
   new SlashCommandBuilder()
     .setName("memories")
     .setDescription("View the bot's saved permanent and temporary memories")
@@ -565,14 +585,15 @@ function cleanContent(message) {
   return cleanMessageContent(message.content, client.user.id) || "hey";
 }
 
-function getChannelMeta(channel, guild) {
+function getChannelMeta(channel, guild, guildId = null) {
   let isPrivate = false;
   if (guild && channel?.permissionsFor && guild.roles?.everyone) {
     isPrivate = !channel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
   }
+  const resolvedGuildId = guild?.id || guildId || null;
   return {
-    guildId: guild?.id || null,
-    channelName: channel?.name || "dm",
+    guildId: resolvedGuildId,
+    channelName: channel?.name || (resolvedGuildId ? `channel-${channel?.id || "unknown"}` : "dm"),
     isPrivate,
   };
 }
@@ -736,6 +757,352 @@ client.on("guildMemberAdd", async (member) => {
 
 let isAIPaused = false;
 
+/**
+ * Generates an AI response, processes control/media/memory tags, and sends it via the provided callbacks.
+ * Shared between messageCreate and the /chat slash command.
+ */
+async function processAndSendAIResponse({
+  channelId,
+  guildId,
+  guild,
+  channelMeta,
+  userText,
+  userName,
+  cfg,
+  sendFirst,
+  sendFollowUp,
+  onTyping = null,
+  onReact = null,
+  onIgnore = null,
+  allowFeedbackReactions = true,
+  components = null,
+  displayPrefix = "",
+}) {
+  // ── Model Comparison Mode ───────────────────────────────────────────
+  if (cfg.model_compare?.enabled && cfg.model_compare?.models?.length > 0) {
+    logger.log(`[Compare] Comparison mode active — querying ${cfg.model_compare.models.length} models`);
+
+    const results = await generateComparisonReply(
+      channelId,
+      userText,
+      guildId,
+      guild
+    );
+
+    const colors = [0x5865F2, 0x57F287, 0xFEE75C, 0xED4245, 0xEB459E, 0x3498DB, 0xE67E22, 0x9B59B6, 0x1ABC9C, 0xE91E63];
+
+    const embeds = results.map((r, i) => {
+      const embed = new EmbedBuilder()
+        .setColor(colors[i % colors.length])
+        .setAuthor({ name: `Model ${i + 1}` })
+        .setTitle(`\`${r.model}\``);
+
+      if (r.error) {
+        embed.setDescription(`❌ **Error:** ${r.error.substring(0, 4000)}`);
+      } else {
+        embed.setDescription(r.reply.substring(0, 4096));
+      }
+
+      embed.setFooter({ text: `⏱ ${r.durationMs}ms` });
+      return embed;
+    });
+
+    const replyOpts = { allowedMentions: { repliedUser: false, parse: ['users', 'roles'] } };
+    const totalBatches = Math.ceil(embeds.length / 10);
+    for (let i = 0; i < embeds.length; i += 10) {
+      const batch = embeds.slice(i, i + 10);
+      const isLast = (i / 10) === totalBatches - 1;
+      const compOpts = isLast && components ? { components } : {};
+      if (i === 0) {
+        await sendFirst({ ...replyOpts, ...compOpts, content: `${displayPrefix}🔬 **Model Comparison** (${results.length} models)`, embeds: batch });
+      } else {
+        await sendFollowUp({ ...replyOpts, ...compOpts, embeds: batch });
+      }
+    }
+    recordBotReply(channelId);
+    return;
+  }
+
+  const replyResult = await generateReply(
+    channelId,
+    userText,
+    guildId,
+    guild
+  );
+
+  const replyText = typeof replyResult === "object" ? replyResult.text : replyResult;
+  const modelThoughts = typeof replyResult === "object" ? (replyResult.thoughts || "").trim() : "";
+  const modelUsed = typeof replyResult === "object" ? replyResult.model : null;
+  const thinkingEffort = typeof replyResult === "object" ? replyResult.thinkingEffort : null;
+  const modelFooter = modelUsed && modelUsed !== "none"
+    ? (thinkingEffort ? `${modelUsed} (${thinkingEffort})` : modelUsed)
+    : null;
+
+  let finalReply = (replyText || "").trim();
+  logger.rawAI("output", `Raw AI Response (to ${userName} in ${channelId})`, finalReply);
+  if (modelThoughts) {
+    logger.rawAI("output", `Raw AI Thinking (${modelUsed || "unknown"})`, modelThoughts);
+  }
+
+  finalReply = processMemoryTags(finalReply, guildId, channelId, channelMeta);
+  finalReply = finalReply.replace(/\s*\[reactions:\s*[^\]]*\]/gi, "").trim();
+
+  logger.debug(`[Response] Prepared reply for ${userName} in ${channelId} (${finalReply.length} chars)`);
+
+  if (finalReply.includes("[IGNORE]")) {
+    if (onIgnore) await onIgnore();
+    return;
+  }
+
+  const reactMatch = finalReply.match(/\[REACT:\s*(.+?)\]/);
+  if (reactMatch) {
+    const rawEmoji = reactMatch[1].trim();
+    if (onReact) {
+      try {
+        await onReact(rawEmoji);
+      } catch (err) {
+        logger.error(`Failed to react with "${rawEmoji}":`, err.message);
+      }
+    }
+    finalReply = finalReply.replace(/\[REACT:\s*.+?\]/gi, "").trim();
+    if (!finalReply) {
+      if (onReact) {
+        recordBotReply(channelId);
+        return;
+      }
+      finalReply = rawEmoji;
+    }
+  }
+
+  if (guild) {
+    finalReply = resolveGuildEmojis(finalReply, guild);
+  }
+
+  const attachments = [];
+
+  // [IMGGEN]
+  const genImgMatch = finalReply.match(/\[IMGGEN:\s*(.+?)\]/i);
+  if (genImgMatch) {
+    const imgPrompt = genImgMatch[1].trim();
+    finalReply = finalReply.replace(/\[IMGGEN:\s*.+?\]/gi, "").trim();
+    try {
+      if (onTyping) await onTyping().catch(() => {});
+      const result = await generateImage(imgPrompt);
+      if (result) attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
+      else finalReply += "\n\n⚠️ *Image generation failed.*";
+    } catch (err) {
+      logger.error("[IMGGEN] Error:", err.message);
+      finalReply += "\n\n⚠️ *Image generation error.*";
+    }
+  }
+
+  // [VIDGEN]
+  const genVidMatch = finalReply.match(/\[VIDGEN:\s*(.+?)\]/i);
+  if (genVidMatch) {
+    const vidPrompt = genVidMatch[1].trim();
+    finalReply = finalReply.replace(/\[VIDGEN:\s*.+?\]/gi, "").trim();
+    try {
+      if (onTyping) await onTyping().catch(() => {});
+      const result = await generateVideo(vidPrompt);
+      if (result) attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
+      else finalReply += "\n\n⚠️ *Video generation failed.*";
+    } catch (err) {
+      logger.error("[VIDGEN] Error:", err.message);
+      finalReply += "\n\n⚠️ *Video generation error.*";
+    }
+  }
+
+  // [SEARCH_IMG]
+  const searchImgRegex = /\[SEARCH_IMG:\s*([^\]]+)\]/gi;
+  let searchMatch;
+  const searchImgWarnings = [];
+  while ((searchMatch = searchImgRegex.exec(finalReply)) !== null) {
+    const query = searchMatch[1].trim();
+    try {
+      const url = await searchGoogleImage(query);
+      if (url) {
+        const customName = query.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "").substring(0, 50);
+        const result = await downloadImageToLib(url, customName);
+        attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
+      } else {
+        searchImgWarnings.push(`⚠️ *Found no images for "${query}"*`);
+      }
+    } catch (err) {
+      searchImgWarnings.push(`⚠️ *Failed to search/save image for "${query}": ${err.message}*`);
+    }
+  }
+  finalReply = finalReply.replace(/\[SEARCH_IMG:\s*[^\]]+\]/gi, "").trim();
+  if (searchImgWarnings.length > 0) finalReply += "\n" + searchImgWarnings.join("\n");
+
+  // [SAVE_IMG]
+  const saveImgRegex = /\[SAVE_IMG:\s*(https?:\/\/[^\s\|]+)\s*\|\s*([^\]]+)\]/gi;
+  let saveMatch;
+  const saveImgWarnings = [];
+  while ((saveMatch = saveImgRegex.exec(finalReply)) !== null) {
+    const url = saveMatch[1].trim();
+    const customName = saveMatch[2].trim();
+    try {
+      await downloadImageToLib(url, customName);
+    } catch (err) {
+      saveImgWarnings.push(`⚠️ *Failed to save image "${customName}": ${err.message}*`);
+    }
+  }
+  finalReply = finalReply.replace(/\[SAVE_IMG:\s*https?:\/\/[^\s\|]+\s*\|\s*[^\]]+\]/gi, "").trim();
+  if (saveImgWarnings.length > 0) finalReply += "\n" + saveImgWarnings.join("\n");
+
+  // [SEND_IMG]
+  const sendImgMatch = finalReply.match(/\[SEND_IMG:\s*([^\]]+)\]/i);
+  if (sendImgMatch) {
+    const imgName = sendImgMatch[1].trim();
+    finalReply = finalReply.replace(/\[SEND_IMG:\s*[^\]]+\]/gi, "").trim();
+    const savedImgPath = getSavedImage(imgName);
+    if (savedImgPath) attachments.push(new AttachmentBuilder(savedImgPath));
+  }
+
+  let shouldEmbed = false;
+  if (finalReply.includes("[EMBED]")) {
+    shouldEmbed = true;
+    finalReply = finalReply.replace("[EMBED]", "").trim();
+  }
+  if (finalReply.includes("⚠️ *(Auto-Fallback")) shouldEmbed = true;
+
+  finalReply = finalReply.replace(/\n\s*\n/g, "\n\n").trim();
+
+  pushHistory(channelId, "model", finalReply, [], null, []);
+  recordBotReply(channelId);
+
+  const postReplyCount = noteTempMemoryMessage(channelId, channelMeta, 1);
+  if (postReplyCount >= TEMP_MEMORY_SUMMARY_INTERVAL) {
+    void maybeUpdateTempMemory(channelId, guildId, channelMeta);
+  }
+
+  const replyOpts = {
+    allowedMentions: { repliedUser: false, parse: ['users', 'roles'] },
+  };
+  if (attachments.length > 0) replyOpts.files = attachments;
+
+  const hasModelFootnote = !!modelFooter;
+
+  const showThinkingMode = resolveShowThinkingMode(cfg);
+  let thinkingEmbed = null;
+  if (modelThoughts && showThinkingMode !== "off") {
+    if (showThinkingMode === "spoiler") {
+      const clipped = modelThoughts.length > 900 ? `${modelThoughts.substring(0, 897)}...` : modelThoughts;
+      const safe = clipped.replace(/\|\|/g, "| |");
+      finalReply = `> 💭 **Thinking:** ||${safe}||\n\n${finalReply}`;
+    } else if (showThinkingMode === "visible") {
+      const clipped = modelThoughts.length > 900 ? `${modelThoughts.substring(0, 897)}...` : modelThoughts;
+      const quoted = clipped.split("\n").map(line => `> ${line}`).join("\n");
+      finalReply = `> 💭 **Thinking:**\n${quoted}\n\n${finalReply}`;
+    } else if (showThinkingMode === "embed") {
+      thinkingEmbed = new EmbedBuilder()
+        .setColor(0x4F545C)
+        .setTitle("💭 AI Thinking")
+        .setDescription(modelThoughts.substring(0, 4096));
+      replyOpts.embeds = [thinkingEmbed];
+    }
+  }
+
+  const compOpts = components ? { components } : {};
+  let sentMsg = null;
+  if (shouldEmbed) {
+    let isParsedJson = false;
+    try {
+      const jsonMatch = finalReply.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const embedObj = JSON.parse(jsonMatch[0]);
+        if (embedObj && typeof embedObj === 'object') {
+          const embed = new EmbedBuilder();
+          if (embedObj.title) embed.setTitle(String(embedObj.title).substring(0, 256));
+          if (embedObj.description) embed.setDescription(String(embedObj.description).substring(0, 4096));
+          if (embedObj.color) embed.setColor(embedObj.color);
+          else embed.setColor(0x4285F4);
+          if (Array.isArray(embedObj.fields)) {
+            for (const f of embedObj.fields) {
+              if (f.name && f.value) embed.addFields({ name: String(f.name).substring(0, 256), value: String(f.value).substring(0, 1024), inline: !!f.inline });
+            }
+          }
+          const footerText = embedObj.footer?.text ? String(embedObj.footer.text).substring(0, 2000) : null;
+          if (footerText && hasModelFootnote) {
+            embed.setFooter({ text: `${footerText} •  ${modelFooter}` });
+          } else if (footerText) {
+            embed.setFooter({ text: footerText });
+          } else if (hasModelFootnote) {
+            embed.setFooter({ text: ` ${modelFooter}` });
+          }
+          const prefixOpt = displayPrefix ? { content: displayPrefix.trim() } : {};
+          sentMsg = await sendFirst({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: thinkingEmbed ? [thinkingEmbed, embed] : [embed] });
+          isParsedJson = true;
+        }
+      }
+    } catch (e) { }
+
+    if (!isParsedJson) {
+      if (finalReply.length > 4096) {
+        const chunks = finalReply.match(/[\s\S]{1,4096}/g) || [finalReply];
+        for (let i = 0; i < chunks.length; i++) {
+          const embed = new EmbedBuilder().setColor(0x4285F4).setDescription(chunks[i]);
+          if (hasModelFootnote && i === chunks.length - 1) {
+            embed.setFooter({ text: ` ${modelFooter}` });
+          }
+          const isLast = i === chunks.length - 1;
+          const prefixOpt = i === 0 && displayPrefix ? { content: displayPrefix.trim() } : {};
+          const opts = i === 0
+            ? { ...replyOpts, ...prefixOpt, ...(isLast ? compOpts : {}), embeds: [embed] }
+            : { embeds: [embed], allowedMentions: replyOpts.allowedMentions, ...(isLast ? compOpts : {}) };
+          const m = i === 0 ? await sendFirst(opts) : await sendFollowUp(opts);
+          if (!sentMsg) sentMsg = m;
+        }
+      } else {
+        const embed = new EmbedBuilder().setColor(0x4285F4).setDescription(finalReply);
+        if (hasModelFootnote) embed.setFooter({ text: ` ${modelFooter}` });
+        const prefixOpt = displayPrefix ? { content: displayPrefix.trim() } : {};
+        sentMsg = await sendFirst({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: [embed] });
+      }
+    }
+  } else {
+    if (displayPrefix && finalReply) {
+      finalReply = `${displayPrefix}${finalReply}`;
+    } else if (displayPrefix) {
+      finalReply = displayPrefix.trim();
+    }
+    if (hasModelFootnote && finalReply) {
+      finalReply += `\n-#  ${modelFooter}`;
+    }
+    if (!finalReply && attachments.length > 0) {
+      if (hasModelFootnote) {
+        sentMsg = await sendFirst({ ...replyOpts, ...compOpts, content: `-#  ${modelFooter}` });
+      } else {
+        sentMsg = await sendFirst({ ...replyOpts, ...compOpts });
+      }
+    } else if (finalReply.length > 2000) {
+      const chunks = smartSplit(finalReply, 2000);
+      for (let i = 0; i < chunks.length; i++) {
+        const isLast = i === chunks.length - 1;
+        const opts = i === 0
+          ? { ...replyOpts, ...(isLast ? compOpts : {}), content: chunks[i] }
+          : { content: chunks[i], allowedMentions: replyOpts.allowedMentions, ...(isLast ? compOpts : {}) };
+        const m = i === 0 ? await sendFirst(opts) : await sendFollowUp(opts);
+        if (!sentMsg) sentMsg = m;
+      }
+    } else {
+      sentMsg = await sendFirst({ ...replyOpts, ...compOpts, content: finalReply });
+    }
+  }
+
+  if (sentMsg?.id) {
+    const hist = getHistory(channelId);
+    const lastModel = [...hist].reverse().find(e => e.role === "model" && !e.messageId);
+    if (lastModel) lastModel.messageId = sentMsg.id;
+
+    const currentConfig = loadConfig();
+    if (allowFeedbackReactions && currentConfig.feedback_system !== false) {
+      setLatestFeedback(channelId, sentMsg.id);
+      sentMsg.react("⬆️").then(() => sentMsg.react("⬇️")).catch(() => { });
+    }
+  }
+}
+
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
 
@@ -816,314 +1183,22 @@ client.on("messageCreate", async (message) => {
       }
     }
 
-    // ── Model Comparison Mode ───────────────────────────────────────────
-    if (cfg.model_compare?.enabled && cfg.model_compare?.models?.length > 0) {
-      logger.log(`[Compare] Comparison mode active — querying ${cfg.model_compare.models.length} models`);
-
-      const results = await generateComparisonReply(
-        message.channel.id,
-        userText,
-        message.guildId,
-        message.guild
-      );
-
-      // Color palette for embeds so each model is visually distinct
-      const colors = [0x5865F2, 0x57F287, 0xFEE75C, 0xED4245, 0xEB459E, 0x3498DB, 0xE67E22, 0x9B59B6, 0x1ABC9C, 0xE91E63];
-
-      const embeds = results.map((r, i) => {
-        const embed = new EmbedBuilder()
-          .setColor(colors[i % colors.length])
-          .setAuthor({ name: `Model ${i + 1}` })
-          .setTitle(`\`${r.model}\``);
-
-        if (r.error) {
-          embed.setDescription(`❌ **Error:** ${r.error.substring(0, 4000)}`);
-        } else {
-          embed.setDescription(r.reply.substring(0, 4096));
-        }
-
-        embed.setFooter({ text: `⏱ ${r.durationMs}ms` });
-        return embed;
-      });
-
-      // Discord allows max 10 embeds per message; send in batches if needed
-      const replyOpts = { allowedMentions: { repliedUser: false, parse: ['users', 'roles'] } };
-      for (let i = 0; i < embeds.length; i += 10) {
-        const batch = embeds.slice(i, i + 10);
-        if (i === 0) {
-          await message.reply({ ...replyOpts, content: `🔬 **Model Comparison** (${results.length} models)`, embeds: batch });
-        } else {
-          await message.channel.send({ ...replyOpts, embeds: batch });
-        }
-      }
-      recordBotReply(message.channel.id);
-      return; // Skip normal reply flow
-    }
-    // ── End Comparison Mode ─────────────────────────────────────────────
-
-    const replyResult = await generateReply(
-      message.channel.id,
+    await processAndSendAIResponse({
+      channelId: message.channel.id,
+      guildId: message.guildId,
+      guild: message.guild,
+      channelMeta,
       userText,
-      message.guildId,
-      message.guild
-    );
-
-    const replyText = typeof replyResult === "object" ? replyResult.text : replyResult;
-    const modelThoughts = typeof replyResult === "object" ? (replyResult.thoughts || "").trim() : "";
-    const modelUsed = typeof replyResult === "object" ? replyResult.model : null;
-    const thinkingEffort = typeof replyResult === "object" ? replyResult.thinkingEffort : null;
-    const modelFooter = modelUsed && modelUsed !== "none"
-      ? (thinkingEffort ? `${modelUsed} (${thinkingEffort})` : modelUsed)
-      : null;
-
-    let finalReply = (replyText || "").trim();
-    logger.rawAI("output", `Raw AI Response (to ${userName} in ${message.channel.id})`, finalReply);
-    if (modelThoughts) {
-      logger.rawAI("output", `Raw AI Thinking (${modelUsed || "unknown"})`, modelThoughts);
-    }
-
-    finalReply = processMemoryTags(finalReply, message.guildId, message.channel.id, channelMeta);
-    finalReply = finalReply.replace(/\s*\[reactions:\s*[^\]]*\]/gi, "").trim();
-
-    logger.debug(`[Response] Prepared reply for ${userName} in ${message.channel.id} (${finalReply.length} chars)`);
-
-    if (finalReply.includes("[IGNORE]")) return;
-
-    const reactMatch = finalReply.match(/\[REACT:\s*(.+?)\]/);
-    if (reactMatch) {
-      const rawEmoji = reactMatch[1].trim();
-      const emojiToReact = resolveReactEmoji(rawEmoji, message.guild);
-      if (emojiToReact) {
-        try {
-          await message.react(emojiToReact);
-        } catch (err) {
-          logger.error(`Failed to react with "${rawEmoji}":`, err.message);
-        }
-      }
-      finalReply = finalReply.replace(/\[REACT:\s*.+?\]/gi, "").trim();
-      if (!finalReply) {
-        recordBotReply(message.channel.id);
-        return;
-      }
-    }
-
-    if (message.guild) {
-      finalReply = resolveGuildEmojis(finalReply, message.guild);
-    }
-
-    const attachments = [];
-
-    // [IMGGEN]
-    const genImgMatch = finalReply.match(/\[IMGGEN:\s*(.+?)\]/i);
-    if (genImgMatch) {
-      const imgPrompt = genImgMatch[1].trim();
-      finalReply = finalReply.replace(/\[IMGGEN:\s*.+?\]/gi, "").trim();
-      try {
-        await message.channel.sendTyping();
-        const result = await generateImage(imgPrompt);
-        if (result) attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
-        else finalReply += "\n\n⚠️ *Image generation failed.*";
-      } catch (err) {
-        logger.error("[IMGGEN] Error:", err.message);
-        finalReply += "\n\n⚠️ *Image generation error.*";
-      }
-    }
-
-    // [VIDGEN]
-    const genVidMatch = finalReply.match(/\[VIDGEN:\s*(.+?)\]/i);
-    if (genVidMatch) {
-      const vidPrompt = genVidMatch[1].trim();
-      finalReply = finalReply.replace(/\[VIDGEN:\s*.+?\]/gi, "").trim();
-      try {
-        await message.channel.sendTyping();
-        const result = await generateVideo(vidPrompt);
-        if (result) attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
-        else finalReply += "\n\n⚠️ *Video generation failed.*";
-      } catch (err) {
-        logger.error("[VIDGEN] Error:", err.message);
-        finalReply += "\n\n⚠️ *Video generation error.*";
-      }
-    }
-
-    // [SEARCH_IMG]
-    const searchImgRegex = /\[SEARCH_IMG:\s*([^\]]+)\]/gi;
-    let searchMatch;
-    const searchImgWarnings = [];
-    while ((searchMatch = searchImgRegex.exec(finalReply)) !== null) {
-      const query = searchMatch[1].trim();
-      try {
-        const url = await searchGoogleImage(query);
-        if (url) {
-          const customName = query.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "").substring(0, 50);
-          const result = await downloadImageToLib(url, customName);
-          attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
-        } else {
-          searchImgWarnings.push(`⚠️ *Found no images for "${query}"*`);
-        }
-      } catch (err) {
-        searchImgWarnings.push(`⚠️ *Failed to search/save image for "${query}": ${err.message}*`);
-      }
-    }
-    finalReply = finalReply.replace(/\[SEARCH_IMG:\s*[^\]]+\]/gi, "").trim();
-    if (searchImgWarnings.length > 0) finalReply += "\n" + searchImgWarnings.join("\n");
-
-    // [SAVE_IMG]
-    const saveImgRegex = /\[SAVE_IMG:\s*(https?:\/\/[^\s\|]+)\s*\|\s*([^\]]+)\]/gi;
-    let saveMatch;
-    const saveImgWarnings = [];
-    while ((saveMatch = saveImgRegex.exec(finalReply)) !== null) {
-      const url = saveMatch[1].trim();
-      const customName = saveMatch[2].trim();
-      try {
-        await downloadImageToLib(url, customName);
-      } catch (err) {
-        saveImgWarnings.push(`⚠️ *Failed to save image "${customName}": ${err.message}*`);
-      }
-    }
-    finalReply = finalReply.replace(/\[SAVE_IMG:\s*https?:\/\/[^\s\|]+\s*\|\s*[^\]]+\]/gi, "").trim();
-    if (saveImgWarnings.length > 0) finalReply += "\n" + saveImgWarnings.join("\n");
-
-    // [SEND_IMG]
-    const sendImgMatch = finalReply.match(/\[SEND_IMG:\s*([^\]]+)\]/i);
-    if (sendImgMatch) {
-      const imgName = sendImgMatch[1].trim();
-      finalReply = finalReply.replace(/\[SEND_IMG:\s*[^\]]+\]/gi, "").trim();
-      const savedImgPath = getSavedImage(imgName);
-      if (savedImgPath) attachments.push(new AttachmentBuilder(savedImgPath));
-    }
-
-    let shouldEmbed = false;
-    if (finalReply.includes("[EMBED]")) {
-      shouldEmbed = true;
-      finalReply = finalReply.replace("[EMBED]", "").trim();
-    }
-    if (finalReply.includes("⚠️ *(Auto-Fallback")) shouldEmbed = true;
-
-    finalReply = finalReply.replace(/\n\s*\n/g, "\n\n").trim();
-
-    // Task 4: Push the PROCESSED reply to history (after all tag stripping)
-    pushHistory(message.channel.id, "model", finalReply, [], null, []);
-    recordBotReply(message.channel.id);
-
-    const postReplyCount = noteTempMemoryMessage(message.channel.id, channelMeta, 1);
-    if (postReplyCount >= TEMP_MEMORY_SUMMARY_INTERVAL) {
-      void maybeUpdateTempMemory(message.channel.id, message.guildId, channelMeta);
-    }
-
-    const replyOpts = {
-      allowedMentions: { repliedUser: false, parse: ['users', 'roles'] },
-    };
-    if (attachments.length > 0) replyOpts.files = attachments;
-
-    const hasModelFootnote = !!modelFooter;
-
-    const showThinkingMode = resolveShowThinkingMode(cfg);
-    let thinkingEmbed = null;
-    if (modelThoughts && showThinkingMode !== "off") {
-      if (showThinkingMode === "spoiler") {
-        const clipped = modelThoughts.length > 900 ? `${modelThoughts.substring(0, 897)}...` : modelThoughts;
-        const safe = clipped.replace(/\|\|/g, "| |");
-        finalReply = `> 💭 **Thinking:** ||${safe}||\n\n${finalReply}`;
-      } else if (showThinkingMode === "visible") {
-        const clipped = modelThoughts.length > 900 ? `${modelThoughts.substring(0, 897)}...` : modelThoughts;
-        const quoted = clipped.split("\n").map(line => `> ${line}`).join("\n");
-        finalReply = `> 💭 **Thinking:**\n${quoted}\n\n${finalReply}`;
-      } else if (showThinkingMode === "embed") {
-        thinkingEmbed = new EmbedBuilder()
-          .setColor(0x4F545C)
-          .setTitle("💭 AI Thinking")
-          .setDescription(modelThoughts.substring(0, 4096));
-        replyOpts.embeds = [thinkingEmbed];
-      }
-    }
-
-    let sentMsg = null;
-    if (shouldEmbed) {
-      let isParsedJson = false;
-      try {
-        const jsonMatch = finalReply.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const embedObj = JSON.parse(jsonMatch[0]);
-          if (embedObj && typeof embedObj === 'object') {
-            const embed = new EmbedBuilder();
-            if (embedObj.title) embed.setTitle(String(embedObj.title).substring(0, 256));
-            if (embedObj.description) embed.setDescription(String(embedObj.description).substring(0, 4096));
-            if (embedObj.color) embed.setColor(embedObj.color);
-            else embed.setColor(0x4285F4);
-            if (Array.isArray(embedObj.fields)) {
-              for (const f of embedObj.fields) {
-                if (f.name && f.value) embed.addFields({ name: String(f.name).substring(0, 256), value: String(f.value).substring(0, 1024), inline: !!f.inline });
-              }
-            }
-            const footerText = embedObj.footer?.text ? String(embedObj.footer.text).substring(0, 2000) : null;
-            if (footerText && hasModelFootnote) {
-              embed.setFooter({ text: `${footerText} •  ${modelFooter}` });
-            } else if (footerText) {
-              embed.setFooter({ text: footerText });
-            } else if (hasModelFootnote) {
-              embed.setFooter({ text: ` ${modelFooter}` });
-            }
-            sentMsg = await message.reply({ ...replyOpts, embeds: thinkingEmbed ? [thinkingEmbed, embed] : [embed] });
-            isParsedJson = true;
-          }
-        }
-      } catch (e) { }
-
-      if (!isParsedJson) {
-        if (finalReply.length > 4096) {
-          const chunks = finalReply.match(/[\s\S]{1,4096}/g) || [finalReply];
-          for (let i = 0; i < chunks.length; i++) {
-            const embed = new EmbedBuilder().setColor(0x4285F4).setDescription(chunks[i]);
-            if (hasModelFootnote && i === chunks.length - 1) {
-              embed.setFooter({ text: ` ${modelFooter}` });
-            }
-            const opts = i === 0 ? { ...replyOpts, embeds: [embed] } : { embeds: [embed], allowedMentions: replyOpts.allowedMentions };
-            const m = await message.reply(opts);
-            if (!sentMsg) sentMsg = m;
-          }
-        } else {
-          const embed = new EmbedBuilder().setColor(0x4285F4).setDescription(finalReply);
-          if (hasModelFootnote) embed.setFooter({ text: ` ${modelFooter}` });
-          sentMsg = await message.reply({ ...replyOpts, embeds: [embed] });
-        }
-      }
-    } else {
-      if (hasModelFootnote && finalReply) {
-        finalReply += `\n-#  ${modelFooter}`;
-      }
-      if (!finalReply && attachments.length > 0) {
-        if (hasModelFootnote) {
-          sentMsg = await message.reply({ ...replyOpts, content: `-#  ${modelFooter}` });
-        } else {
-          sentMsg = await message.reply(replyOpts);
-        }
-      } else if (finalReply.length > 2000) {
-        // Chunk long non-embed replies smartly to respect Discord's 2000 char limit
-        const chunks = smartSplit(finalReply, 2000);
-        for (let i = 0; i < chunks.length; i++) {
-          const opts = i === 0
-            ? { ...replyOpts, content: chunks[i] }
-            : { content: chunks[i], allowedMentions: replyOpts.allowedMentions };
-          const m = await message.reply(opts);
-          if (!sentMsg) sentMsg = m;
-        }
-      } else {
-        sentMsg = await message.reply({ ...replyOpts, content: finalReply });
-      }
-    }
-
-    if (sentMsg?.id) {
-      const hist = getHistory(message.channel.id);
-      const lastModel = [...hist].reverse().find(e => e.role === "model" && !e.messageId);
-      if (lastModel) lastModel.messageId = sentMsg.id;
-
-      // Feedback reactions (⬆️ and ⬇️) for AI response rating
-      const currentConfig = loadConfig();
-      if (currentConfig.feedback_system !== false) {
-        setLatestFeedback(message.channel.id, sentMsg.id);
-        sentMsg.react("⬆️").then(() => sentMsg.react("⬇️")).catch(() => { });
-      }
-    }
+      userName,
+      cfg,
+      sendFirst: (payload) => message.reply(payload),
+      sendFollowUp: (payload) => message.reply(payload),
+      onTyping: () => message.channel.sendTyping(),
+      onReact: async (rawEmoji) => {
+        const emojiToReact = resolveReactEmoji(rawEmoji, message.guild);
+        if (emojiToReact) await message.react(emojiToReact);
+      },
+    });
   } catch (err) {
     logger.error("Error handling message:", err);
   }
@@ -1186,6 +1261,72 @@ client.on("messageReactionAdd", async (reaction, user) => {
 });
 client.on("messageReactionRemove", handleReactionUpdate);
 
+async function handleChatInteraction(interaction, { userText, attachment = null, ephemeral = false, displayPrefix = "" }) {
+  if (isAIPaused) {
+    return await interaction.reply({ content: "⏸️ AI is currently paused.", flags: MessageFlags.Ephemeral });
+  }
+  if (isChannelDisabled(interaction.channelId)) {
+    return await interaction.reply({ content: "🚫 AI responses are disabled in this channel.", flags: MessageFlags.Ephemeral });
+  }
+
+  await interaction.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : {});
+
+  try {
+    if (interaction.guild && interaction.guild.emojis.cache.size === 0) {
+      await interaction.guild.emojis.fetch().catch(() => {});
+    }
+
+    const channelMeta = getChannelMeta(interaction.channel, interaction.guild, interaction.guildId);
+    const userName = interaction.user.displayName || interaction.user.username;
+    const cachedAttachments = attachment ? await cacheAttachments([attachment]) : [];
+
+    const formattedUserEntry = formatUserMessageText(
+      { author: interaction.user, createdAt: interaction.createdAt, content: userText },
+      client.user.id,
+      null,
+      "hey"
+    );
+    pushHistory(interaction.channelId, "user", formattedUserEntry, cachedAttachments, interaction.id, []);
+    noteTempMemoryMessage(interaction.channelId, channelMeta, 1);
+
+    const replyRow = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`chat_reply:${ephemeral ? "1" : "0"}`)
+        .setLabel("Reply")
+        .setEmoji("💬")
+        .setStyle(ButtonStyle.Secondary)
+    );
+
+    const cfg = loadConfig();
+    await processAndSendAIResponse({
+      channelId: interaction.channelId,
+      guildId: interaction.guildId,
+      guild: interaction.guild,
+      channelMeta,
+      userText,
+      userName,
+      cfg,
+      sendFirst: (payload) => interaction.editReply(payload),
+      sendFollowUp: (payload) => interaction.followUp(ephemeral ? { ...payload, flags: MessageFlags.Ephemeral } : payload),
+      onIgnore: async () => {
+        if (ephemeral) {
+          await interaction.editReply({ content: "*(No response)*" }).catch(() => {});
+        } else {
+          await interaction.deleteReply().catch(async () => {
+            await interaction.editReply({ content: "*(No response)*" }).catch(() => {});
+          });
+        }
+      },
+      allowFeedbackReactions: !ephemeral,
+      components: [replyRow],
+      displayPrefix,
+    });
+  } catch (err) {
+    logger.error("Error handling /chat:", err);
+    await interaction.editReply({ content: `❌ Error generating response: ${err.message}` }).catch(() => {});
+  }
+}
+
 client.on("interactionCreate", async (interaction) => {
   if (interaction.isAutocomplete()) {
     try {
@@ -1210,6 +1351,41 @@ client.on("interactionCreate", async (interaction) => {
       logger.error("[Autocomplete] Error:", err.message);
     }
     return;
+  }
+
+  if (interaction.isButton() && interaction.customId.startsWith("chat_reply:")) {
+    if (isAIPaused) {
+      return await interaction.reply({ content: "⏸️ AI is currently paused.", flags: MessageFlags.Ephemeral });
+    }
+    if (isChannelDisabled(interaction.channelId)) {
+      return await interaction.reply({ content: "🚫 AI responses are disabled in this channel.", flags: MessageFlags.Ephemeral });
+    }
+    const isEphemeral = interaction.customId.endsWith(":1");
+    const modal = new ModalBuilder()
+      .setCustomId(`chat_reply_modal:${isEphemeral ? "1" : "0"}`)
+      .setTitle("Reply to Bot")
+      .addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId("message")
+            .setLabel("Your message")
+            .setStyle(TextInputStyle.Paragraph)
+            .setPlaceholder("Type your reply...")
+            .setRequired(true)
+            .setMaxLength(2000)
+        )
+      );
+    return await interaction.showModal(modal);
+  }
+
+  if (interaction.isModalSubmit() && interaction.customId.startsWith("chat_reply_modal:")) {
+    const ephemeral = interaction.customId.endsWith(":1");
+    const userText = interaction.fields.getTextInputValue("message").trim() || "hey";
+    const userName = interaction.user.displayName || interaction.user.username;
+    const preview = userText.length > 200 ? `${userText.substring(0, 197)}...` : userText;
+    const safePreview = preview.replace(/\r?\n/g, " ");
+    const displayPrefix = `> **${userName}:** ${safePreview}\n\n`;
+    return await handleChatInteraction(interaction, { userText, ephemeral, displayPrefix });
   }
 
   if (interaction.isStringSelectMenu() || interaction.isButton() || interaction.isModalSubmit()) {
@@ -1242,6 +1418,13 @@ client.on("interactionCreate", async (interaction) => {
     const latency = Math.round(client.ws.ping);
     const pauseStatus = isAIPaused ? "⏸️ Paused (globally)" : "▶️ Active";
     return await interaction.reply({ content: `🏓 Pong! \`${latency}ms\` • AI Status: **${pauseStatus}**`, flags: MessageFlags.Ephemeral });
+  }
+
+  if (interaction.commandName === "chat") {
+    const userText = interaction.options.getString("message", true).trim() || "hey";
+    const attachment = interaction.options.getAttachment("attachment");
+    const ephemeral = interaction.options.getBoolean("ephemeral") ?? false;
+    return await handleChatInteraction(interaction, { userText, attachment, ephemeral });
   }
 
   if (interaction.commandName === "memories") {
