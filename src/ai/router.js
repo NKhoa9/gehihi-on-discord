@@ -264,6 +264,33 @@ function buildHistoryContents(history) {
   return contents;
 }
 
+async function tryDonatedKeys(donatedKeys, modelsToTry, cfg, systemPrompt, contents, taskType, useSearch, reportedIssue) {
+  for (let k = 0; k < donatedKeys.length; k++) {
+    const tempProvider = createGeminiProvider(donatedKeys[k]);
+    for (const model of modelsToTry) {
+      try {
+        const donatedConfig = prepareModelCall(model, cfg, systemPrompt, taskType, useSearch);
+        const rawResult = await tempProvider.generateTextWithThoughts(model, contents, donatedConfig);
+        const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
+        let finalReplyText = parsedText || "hmm, I got nothing 🤔";
+        logger.log(`[Router] Donated key #${k + 1} succeeded on ${model} (${taskType})`);
+        if (reportedIssue && cfg.show_errors_in_chat !== false) {
+          finalReplyText = reportedIssue + finalReplyText;
+        }
+        const thinkingEffort = getThinkingEffort(model, cfg);
+        return { text: finalReplyText, thoughts, model, thinkingEffort };
+      } catch (err) {
+        const is429 = err?.message?.includes('"code":429') || err?.message?.includes("RESOURCE_EXHAUSTED") || err?.message?.includes("QUOTA_EXCEEDED") || err?.status === 429;
+        logger.warn(`[Router] Donated key #${k + 1} failed on ${model}: ${err.message}`);
+        if (is429) {
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export async function generateReply(channelId, userText, guildId = null, guild = null) {
   const history = getHistory(channelId);
   const contents = buildHistoryContents(history);
@@ -381,6 +408,13 @@ export async function generateReply(channelId, userText, guildId = null, guild =
     }
   }
 
+  const donatedKeys = getDonatedApiKeys();
+  if (donatedKeys.length > 0) {
+    logger.log(`[Router] Primary API key failed on ${taskType}. Attempting ${taskType} fallback with ${donatedKeys.length} donated key(s)...`);
+    const donatedResult = await tryDonatedKeys(donatedKeys, modelList, cfg, SYSTEM_PROMPT, contents, taskType, useSearch, reportedIssue);
+    if (donatedResult) return donatedResult;
+  }
+
   if (taskType !== "NORMAL") {
     reportedIssue += `⚠️ *(Auto-Fallback: All \`${taskType}\` models failed. Falling back to \`NORMAL\` models...)*\n\n`;
     for (const model of modelsDefault) {
@@ -402,38 +436,11 @@ export async function generateReply(channelId, userText, guildId = null, guild =
         reportedIssue += `⚠️ *(Auto-Fallback: \`${model}\` failed...)*\n\n`;
       }
     }
-  }
 
-  // ── Donated API Keys Fallback ─────────────────────────────────────────────
-  const donatedKeys = getDonatedApiKeys();
-  if (donatedKeys.length > 0) {
-    logger.log(`[Router] Primary API key failed. Attempting fallback with ${donatedKeys.length} donated key(s)...`);
-    const fallbackModels = [...new Set([...modelList, ...modelsDefault])];
-
-    for (let k = 0; k < donatedKeys.length; k++) {
-      const donatedKey = donatedKeys[k];
-      const tempProvider = createGeminiProvider(donatedKey);
-
-      for (const model of fallbackModels) {
-        try {
-          const donatedConfig = prepareModelCall(model, cfg, SYSTEM_PROMPT, taskType, useSearch);
-          const rawResult = await tempProvider.generateTextWithThoughts(model, contents, donatedConfig);
-          const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
-          let finalReplyText = parsedText || "hmm, I got nothing 🤔";
-          logger.log(`[Router] Donated key #${k + 1} succeeded on ${model}`);
-          if (reportedIssue && cfg.show_errors_in_chat !== false) {
-            finalReplyText = reportedIssue + finalReplyText;
-          }
-          const thinkingEffort = getThinkingEffort(model, cfg);
-          return { text: finalReplyText, thoughts, model, thinkingEffort };
-        } catch (err) {
-          const is429 = err?.message?.includes('"code":429') || err?.message?.includes("RESOURCE_EXHAUSTED") || err?.message?.includes("QUOTA_EXCEEDED") || err?.status === 429;
-          logger.warn(`[Router] Donated key #${k + 1} failed on ${model}: ${err.message}`);
-          if (is429) {
-            break;
-          }
-        }
-      }
+    if (donatedKeys.length > 0) {
+      logger.log(`[Router] Primary API key failed on NORMAL fallback. Attempting NORMAL fallback with ${donatedKeys.length} donated key(s)...`);
+      const donatedDefaultResult = await tryDonatedKeys(donatedKeys, modelsDefault, cfg, SYSTEM_PROMPT, contents, "NORMAL", false, reportedIssue);
+      if (donatedDefaultResult) return donatedDefaultResult;
     }
   }
 
