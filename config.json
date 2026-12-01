@@ -48,6 +48,8 @@
   },
   "greet_new_members": true,
   "feedback_system": true,
-  "disabled_channels": [],
+  "disabled_channels": [
+    "1534924742228709496"
+  ],
   "scheduled_tasks": []
 }
