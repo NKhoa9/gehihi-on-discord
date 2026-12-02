@@ -171,6 +171,17 @@ const commands = [
     .setName("pause_ai")
     .setDescription("[Admin] Pause or unpause the AI from responding in text channels"),
   new SlashCommandBuilder()
+    .setName("pause_temp")
+    .setDescription("[Admin] Temporarily pause the AI for a specific duration")
+    .addStringOption(option =>
+      option.setName("time")
+        .setDescription("Duration (e.g. 30s, 10m, 2h, 1d, 1h30m; plain number = minutes)")
+        .setRequired(true)
+    ),
+  new SlashCommandBuilder()
+    .setName("unpause_temp")
+    .setDescription("[Admin] Cancel an active temporary AI pause"),
+  new SlashCommandBuilder()
     .setName("config")
     .setDescription("[Admin] Open the interactive bot configuration form"),
   new SlashCommandBuilder()
@@ -756,6 +767,82 @@ client.on("guildMemberAdd", async (member) => {
 });
 
 let isAIPaused = false;
+let tempPauseUntil = null;
+let tempPauseTimer = null;
+let tempPauseMeta = null;
+
+function clearTempPause(reason = null) {
+  if (tempPauseTimer) {
+    clearTimeout(tempPauseTimer);
+    tempPauseTimer = null;
+  }
+  tempPauseUntil = null;
+
+  const meta = tempPauseMeta;
+  tempPauseMeta = null;
+
+  if (reason && meta) {
+    const text = reason === "cancelled"
+      ? `▶️ Temporary AI pause (**${meta.timeInput}**) was cancelled. AI has **resumed**.`
+      : `▶️ Temporary AI pause (**${meta.timeInput}**) has ended. AI has **resumed**.`;
+
+    if (meta.replyMsg?.editable) {
+      meta.replyMsg.edit({ content: text }).catch(() => {});
+    } else {
+      meta.interaction.editReply({ content: text }).catch(() => {});
+    }
+  }
+}
+
+function isCurrentlyPaused() {
+  if (isAIPaused) return true;
+  if (tempPauseUntil && Date.now() < tempPauseUntil) return true;
+  if (tempPauseUntil && Date.now() >= tempPauseUntil) {
+    clearTempPause("expired");
+  }
+  return false;
+}
+
+/**
+ * Parses a duration string like "30s", "10m", "2h", "1d", "1h30m", or a plain number (minutes) into milliseconds.
+ * Returns null if invalid or <= 0.
+ */
+function parsePauseDuration(input) {
+  const raw = (input || "").trim().toLowerCase();
+  if (!raw) return null;
+
+  if (/^\d+(\.\d+)?$/.test(raw)) {
+    const mins = parseFloat(raw);
+    return mins > 0 ? Math.round(mins * 60 * 1000) : null;
+  }
+
+  const unitMs = {
+    s: 1000,
+    sec: 1000,
+    secs: 1000,
+    m: 60 * 1000,
+    min: 60 * 1000,
+    mins: 60 * 1000,
+    h: 60 * 60 * 1000,
+    hr: 60 * 60 * 1000,
+    hrs: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000,
+  };
+
+  const tokenRegex = /(\d+(?:\.\d+)?)\s*(secs?|s|mins?|m|hrs?|h|d)\b/g;
+  let totalMs = 0;
+  let match;
+  while ((match = tokenRegex.exec(raw)) !== null) {
+    const value = parseFloat(match[1]);
+    const unit = match[2];
+    totalMs += value * unitMs[unit];
+  }
+
+  const leftover = raw.replace(/(\d+(?:\.\d+)?)\s*(secs?|s|mins?|m|hrs?|h|d)\b/g, "").trim();
+  if (leftover.length > 0 || totalMs <= 0) return null;
+
+  return Math.round(totalMs);
+}
 
 /**
  * Generates an AI response, processes control/media/memory tags, and sends it via the provided callbacks.
@@ -1141,7 +1228,7 @@ client.on("messageCreate", async (message) => {
     ? noteTempMemoryMessage(message.channel.id, channelMeta, 1 + fetchedCount)
     : 0;
 
-  if (isAIPaused || channelDisabled) return;
+  if (isCurrentlyPaused() || channelDisabled) return;
 
   let isMentioned = message.mentions.has(client.user);
   let isReplyToBot = Boolean(repliedMsg && repliedMsg.author?.id === client.user.id);
@@ -1416,7 +1503,12 @@ client.on("interactionCreate", async (interaction) => {
 
   if (interaction.commandName === "ping") {
     const latency = Math.round(client.ws.ping);
-    const pauseStatus = isAIPaused ? "⏸️ Paused (globally)" : "▶️ Active";
+    let pauseStatus = "▶️ Active";
+    if (isAIPaused) {
+      pauseStatus = "⏸️ Paused (globally)";
+    } else if (isCurrentlyPaused() && tempPauseUntil) {
+      pauseStatus = `⏳ Paused temporarily (resumes <t:${Math.floor(tempPauseUntil / 1000)}:R>)`;
+    }
     return await interaction.reply({ content: `🏓 Pong! \`${latency}ms\` • AI Status: **${pauseStatus}**`, flags: MessageFlags.Ephemeral });
   }
 
@@ -1498,7 +1590,7 @@ client.on("interactionCreate", async (interaction) => {
   }
 
   const adminCommands = [
-    "reset_memory", "pause_ai", "config", "config_check", "add_image", "logs", "log_config",
+    "reset_memory", "pause_ai", "pause_temp", "unpause_temp", "config", "config_check", "add_image", "logs", "log_config",
     "compare", "compare_add", "compare_remove", "compare_models", "set_models",
     "series_add", "series_remove", "series_move", "series_list",
     "model_add", "model_remove", "model_move",
@@ -1547,6 +1639,55 @@ client.on("interactionCreate", async (interaction) => {
       return interaction.reply({ content: isAIPaused ? "⏸️ AI has been PAUSED globally." : "▶️ AI has been UNPAUSED." });
     }
 
+    if (interaction.commandName === "pause_temp") {
+      const timeInput = interaction.options.getString("time", true);
+      const durationMs = parsePauseDuration(timeInput);
+
+      if (!durationMs) {
+        return interaction.reply({
+          content: "❌ Invalid duration. Use formats like `30s`, `10m`, `2h`, `1d`, `1h30m`, or a plain number of minutes (e.g. `15`).",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      const MAX_TIMEOUT_MS = 2147483647; // ~24.85 days (Node.js setTimeout 32-bit limit)
+      if (durationMs > MAX_TIMEOUT_MS) {
+        return interaction.reply({
+          content: "❌ Duration is too long (maximum is ~24 days).",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      clearTempPause("cancelled");
+      tempPauseUntil = Date.now() + durationMs;
+      const resumeUnix = Math.floor(tempPauseUntil / 1000);
+
+      tempPauseTimer = setTimeout(() => {
+        clearTempPause("expired");
+        logger.log("[PauseTemp] Temporary AI pause expired; AI resumed.");
+      }, durationMs);
+
+      logger.log(`[PauseTemp] AI temporarily paused by ${interaction.user.tag} for ${timeInput} (${durationMs}ms)`);
+      await interaction.reply({
+        content: `⏳ AI has been temporarily PAUSED for **${timeInput}** (resumes <t:${resumeUnix}:R> at <t:${resumeUnix}:t>).`,
+      });
+      const replyMsg = await interaction.fetchReply().catch(() => null);
+      tempPauseMeta = { timeInput, replyMsg, interaction };
+      return;
+    }
+
+    if (interaction.commandName === "unpause_temp") {
+      if (!tempPauseUntil || Date.now() >= tempPauseUntil) {
+        clearTempPause();
+        return interaction.reply({ content: "ℹ️ No temporary AI pause is currently active.", flags: MessageFlags.Ephemeral });
+      }
+
+      clearTempPause("cancelled");
+      logger.log(`[PauseTemp] Temporary AI pause cancelled by ${interaction.user.tag}`);
+      const extraNote = isAIPaused ? " (Note: global `/pause_ai` is still active.)" : "";
+      return interaction.reply({ content: `▶️ Temporary AI pause cancelled. AI has **resumed**.${extraNote}` });
+    }
+
     if (interaction.commandName === "config") {
       return await openConfigHub(interaction);
     }
@@ -1586,7 +1727,13 @@ client.on("interactionCreate", async (interaction) => {
         { name: "🔇 Silence MS", value: `\`${currentConfig.silence_duration_ms ?? "N/A"}\``, inline: true },
         { name: "🎙️ Voice Name", value: `\`${currentConfig.voice_name ?? "N/A"}\``, inline: true },
         { name: "⚡ Model Mode", value: `\`${currentConfig.model_mode || "flash-lite"}\``, inline: true },
-        { name: "⏸️ AI Paused", value: `\`${isAIPaused ? "YES" : "NO"}\``, inline: true },
+        {
+          name: "⏸️ AI Paused",
+          value: isAIPaused
+            ? "`YES (global)`"
+            : (isCurrentlyPaused() && tempPauseUntil ? `\`YES\` (resumes <t:${Math.floor(tempPauseUntil / 1000)}:R>)` : "`NO`"),
+          inline: true,
+        },
       ];
 
       // Thinking effort info
