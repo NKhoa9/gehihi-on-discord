@@ -12,11 +12,12 @@ Welcome to the Gemini Discord Bot codebase! This document provides a comprehensi
 - **dotenv**: For managing environment variables.
 
 ## File Structure
-- `bot.js` — Main bot logic: Discord client, message handling, Gemini API integration, memory system, slash commands.
-- `voice.js` — Voice channel module: Gemini Live WebSocket, audio pipeline, join/leave logic.
-- `models.json` — Model series registry for named model pools.
-- `config.json` — Central configuration file for all quick-change settings (models, rates, voice, etc.).
-- `system_prompt.txt` — The core system prompt containing instructions and persona for the AI.
+- `src/bot.js` — Main bot logic: Discord client, message handling, Gemini API integration, memory system, slash commands.
+- `src/voice.js` — Voice channel module: Gemini Live WebSocket, audio pipeline, join/leave logic.
+- `settings/models.json` — Model series registry for named model pools.
+- `settings/config.json` — Central configuration file for all quick-change settings (models, rates, voice, etc.).
+- `settings/logging.json` — Logging level, category, and output configuration.
+- `settings/system_prompt.txt` — The core system prompt containing instructions and persona for the AI.
 - `memories.json` — Persistent AI memory storage (per-guild, auto-generated, gitignored).
 - `src/ai/models.js` — Model registry management, series resolution, category and series manipulation.
 - `src/ai/router.js` — Dynamic prompt classification, model fallback router, comparison mode, one-shot prompt generation, and RAW AI input/output logging.

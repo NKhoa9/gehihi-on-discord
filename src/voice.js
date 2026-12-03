@@ -13,16 +13,8 @@ import WebSocket from 'ws';
 import prism from 'prism-media';
 import ffmpegStatic from 'ffmpeg-static';
 import { PassThrough } from 'stream';
-import fs from 'fs';
-import { getTaskModels } from './src/ai/models.js';
-
-function loadConfig() {
-  try {
-    return JSON.parse(fs.readFileSync("config.json", "utf-8"));
-  } catch {
-    return {};
-  }
-}
+import { getTaskModels } from './ai/models.js';
+import { loadConfig } from './utils/config.js';
 
 const GEMINI_LIVE_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
 

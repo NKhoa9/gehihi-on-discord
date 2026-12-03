@@ -1,9 +1,9 @@
 import fs from "fs";
 import path from "path";
 import { logger } from "../utils/logger.js";
-import { loadConfig } from "../utils/config.js";
+import { loadConfig, saveConfig } from "../utils/config.js";
 
-const MODELS_FILE = path.resolve("models.json");
+const MODELS_FILE = path.resolve("settings/models.json");
 
 export const DEFAULT_MODEL_REGISTRY = {
   "flash-lite-series": [
@@ -33,6 +33,7 @@ export const DEFAULT_MODEL_REGISTRY = {
  * Saves the model registry to models.json.
  */
 export function saveModelRegistry(registry) {
+  fs.mkdirSync(path.dirname(MODELS_FILE), { recursive: true });
   fs.writeFileSync(MODELS_FILE, JSON.stringify(registry, null, 2), "utf-8");
 }
 
@@ -123,7 +124,7 @@ export function createTaskCategory(categoryName, initialItems = []) {
     : [];
 
   cfg.models[cleanName] = items;
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   logger.log(`[Models] Created task category "${cleanName}" with ${items.length} item(s)`);
   return { success: true, name: cleanName, list: cfg.models[cleanName] };
 }
@@ -139,7 +140,7 @@ export function deleteTaskCategory(categoryName) {
   }
 
   delete cfg.models[cleanName];
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   logger.log(`[Models] Deleted task category "${cleanName}"`);
   return { success: true, name: cleanName };
 }
@@ -242,7 +243,7 @@ export function addModelToTask(category, item, position = null) {
     cfg.models[category].push(item);
   }
 
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   return { success: true, list: cfg.models[category] };
 }
 
@@ -261,7 +262,7 @@ export function removeModelFromTask(category, item) {
   }
 
   cfg.models[category].splice(idx, 1);
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   return { success: true, list: cfg.models[category] };
 }
 
@@ -279,7 +280,7 @@ export function moveModelInTask(category, item, { direction, position }) {
     return { success: false, error: res.reason, list: cfg.models[category] };
   }
 
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   return {
     success: true,
     list: cfg.models[category],

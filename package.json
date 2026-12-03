@@ -2,9 +2,9 @@
   "name": "gemini-bot",
   "version": "1.0.0",
   "description": "",
-  "main": "bot.js",
+  "main": "src/bot.js",
   "scripts": {
-    "start": "node bot.js"
+    "start": "node src/bot.js"
   },
   "keywords": [],
   "author": "",

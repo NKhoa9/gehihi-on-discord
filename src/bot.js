@@ -14,8 +14,8 @@ import {
   setLoggingMasterEnabled,
   loadLoggingConfig,
   saveLoggingConfig
-} from "./src/utils/logger.js";
-import { loadConfig } from "./src/utils/config.js";
+} from "./utils/logger.js";
+import { loadConfig, saveConfig } from "./utils/config.js";
 import {
   getGuildMemories,
   setGuildMemories,
@@ -28,9 +28,9 @@ import {
   clearGuildTempMemories,
   clearAllTempMemories,
   noteTempMemoryMessage
-} from "./src/core/memory.js";
-import { resolveGuildEmojis, resolveReactEmoji } from "./src/core/emojis.js";
-import { shouldRespond, recordBotReply } from "./src/core/trigger.js";
+} from "./core/memory.js";
+import { resolveGuildEmojis, resolveReactEmoji } from "./core/emojis.js";
+import { shouldRespond, recordBotReply } from "./core/trigger.js";
 import {
   pushHistory,
   clearHistory,
@@ -40,15 +40,15 @@ import {
   formatUserMessageText,
   extractMessageReactions,
   cleanMessageContent
-} from "./src/core/history.js";
-import { cacheAttachments } from "./src/media/attachments.js";
-import { getSavedImagesList, getSavedImage, downloadImageToLib, searchGoogleImage } from "./src/media/images.js";
-import { generateImage, generateVideo, generateReply, generateComparisonReply, generatePromptReply, getThinkingEffort, resolveShowThinkingMode, maybeUpdateTempMemory } from "./src/ai/router.js";
-import { setLatestFeedback, updateFeedbackScoreFromMessage, clearFeedback, getLatestFeedback } from "./src/core/feedback.js";
-import { addKey, removeKey, getAllKeys } from "./src/core/keys.js";
-import { isChannelDisabled, disableChannel, enableChannel, getDisabledChannels } from "./src/core/channel_control.js";
-import { openConfigHub, handleConfigUIInteraction } from "./src/core/config_ui.js";
-import { getScheduledTasks, addScheduledTask, removeScheduledTask, toggleScheduledTask, startAllScheduledTasks, scheduleDailyTask, scheduleRandomTask } from "./src/core/scheduler.js";
+} from "./core/history.js";
+import { cacheAttachments } from "./media/attachments.js";
+import { getSavedImagesList, getSavedImage, downloadImageToLib, searchGoogleImage } from "./media/images.js";
+import { generateImage, generateVideo, generateReply, generateComparisonReply, generatePromptReply, getThinkingEffort, resolveShowThinkingMode, maybeUpdateTempMemory } from "./ai/router.js";
+import { setLatestFeedback, updateFeedbackScoreFromMessage, clearFeedback, getLatestFeedback } from "./core/feedback.js";
+import { addKey, removeKey, getAllKeys } from "./core/keys.js";
+import { isChannelDisabled, disableChannel, enableChannel, getDisabledChannels } from "./core/channel_control.js";
+import { openConfigHub, handleConfigUIInteraction } from "./core/config_ui.js";
+import { getScheduledTasks, addScheduledTask, removeScheduledTask, toggleScheduledTask, startAllScheduledTasks, scheduleDailyTask, scheduleRandomTask } from "./core/scheduler.js";
 import {
   resolveModelList,
   loadModelRegistry,
@@ -64,7 +64,7 @@ import {
   deleteTaskCategory,
   getAllSeriesNames,
   getAllTaskCategories
-} from "./src/ai/models.js";
+} from "./ai/models.js";
 
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 if (!DISCORD_TOKEN) throw new Error("Missing DISCORD_TOKEN in .env");
@@ -1512,7 +1512,7 @@ client.on("interactionCreate", async (interaction) => {
       }
 
       const imgCount = getSavedImagesList().length;
-      embeds[embeds.length - 1].setFooter({ text: `Image library: ${imgCount} image(s) | Config loaded from config.json` });
+      embeds[embeds.length - 1].setFooter({ text: `Image library: ${imgCount} image(s) | Config loaded from settings/config.json` });
       return interaction.reply({ embeds: embeds.slice(0, 10), flags: MessageFlags.Ephemeral });
     }
 
@@ -1704,7 +1704,7 @@ client.on("interactionCreate", async (interaction) => {
       compare.enabled = !compare.enabled;
       currentConfig.model_compare = compare;
       try {
-        fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+        saveConfig(currentConfig);
         const status = compare.enabled ? "✅ **ON**" : "❌ **OFF**";
         const modelList = compare.models.length > 0 ? compare.models.map(m => `\`${m}\``).join(", ") : "*(none)*";
         return interaction.reply({
@@ -1726,7 +1726,7 @@ client.on("interactionCreate", async (interaction) => {
       compare.models.push(model);
       currentConfig.model_compare = compare;
       try {
-        fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+        saveConfig(currentConfig);
         return interaction.reply({
           content: `✅ Added \`${model}\` to comparison list.\n📋 Current models (${compare.models.length}): ${compare.models.map(m => `\`${m}\``).join(", ")}`,
           flags: MessageFlags.Ephemeral
@@ -1747,7 +1747,7 @@ client.on("interactionCreate", async (interaction) => {
       compare.models.splice(idx, 1);
       currentConfig.model_compare = compare;
       try {
-        fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+        saveConfig(currentConfig);
         return interaction.reply({
           content: `🗑️ Removed \`${model}\` from comparison list.\n📋 Current models (${compare.models.length}): ${compare.models.map(m => `\`${m}\``).join(", ") || "*(none)*"}`,
           flags: MessageFlags.Ephemeral
@@ -1787,7 +1787,7 @@ client.on("interactionCreate", async (interaction) => {
       if (!currentConfig.models) currentConfig.models = {};
       currentConfig.models[category] = modelList;
       try {
-        fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+        saveConfig(currentConfig);
         const resolved = resolveModelList(modelList);
         const resolvedInfo = (resolved.length > 0 && (resolved.length !== modelList.length || resolved[0] !== modelList[0]))
           ? `\n\n📋 **Resolved Models (${resolved.length}):**\n${resolved.map(m => `• \`${m}\``).join("\n")}`
@@ -2153,14 +2153,14 @@ client.on("interactionCreate", async (interaction) => {
 
       if (modelName) {
         currentConfig.thinking_effort.local[modelName] = effort;
-        fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+        saveConfig(currentConfig);
         const extraNote = currentConfig.thinking_effort.mode !== "local"
           ? "\n💡 *Note: Bot is currently in `global` mode. Switch to `local` mode with `/thinking_mode mode: local` for per-model settings to take effect.*"
           : "";
         return interaction.reply({ content: `✅ Thinking effort for model \`${modelName}\` set to \`${effort}\`.${extraNote}`, flags: MessageFlags.Ephemeral });
       } else {
         currentConfig.thinking_effort.global = effort;
-        fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+        saveConfig(currentConfig);
         return interaction.reply({ content: `✅ Global thinking effort set to \`${effort}\`.`, flags: MessageFlags.Ephemeral });
       }
     }
@@ -2172,7 +2172,7 @@ client.on("interactionCreate", async (interaction) => {
         currentConfig.thinking_effort = { mode: "global", global: "medium", local: {} };
       }
       currentConfig.thinking_effort.mode = mode;
-      fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+      saveConfig(currentConfig);
       const desc = mode === "global"
         ? `All models will use the global setting (\`${currentConfig.thinking_effort.global || "medium"}\`).`
         : `Each model will use its local setting (or fall back to \`${currentConfig.thinking_effort.global || "medium"}\`).`;
@@ -2213,7 +2213,7 @@ client.on("interactionCreate", async (interaction) => {
       const mode = interaction.options.getString('mode').toLowerCase();
       const currentConfig = loadConfig();
       currentConfig.show_thinking = mode;
-      fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+      saveConfig(currentConfig);
       const descriptions = {
         off: "Thinking is hidden from chat (AI still thinks internally).",
         spoiler: "AI thinking will be shown inside `||spoiler||` tags above the reply.",
@@ -2232,7 +2232,7 @@ client.on("interactionCreate", async (interaction) => {
       if (enabledOpt) {
         const isEnabled = enabledOpt === "on";
         currentConfig.feedback_system = isEnabled;
-        fs.writeFileSync("config.json", JSON.stringify(currentConfig, null, 2), "utf-8");
+        saveConfig(currentConfig);
         return interaction.reply({
           content: `✅ Feedback system has been turned **${isEnabled ? "ON" : "OFF"}**. ${isEnabled ? "The bot will react with ⬆️ and ⬇️ to rate its responses." : "Rating reactions disabled."}`,
           flags: MessageFlags.Ephemeral
