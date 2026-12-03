@@ -110,9 +110,9 @@ const MAX_RETRIES = 2;
 
 function loadSystemPrompt() {
   try {
-    return fs.readFileSync("system_prompt.txt", "utf-8");
+    return fs.readFileSync(path.resolve("settings/system_prompt.txt"), "utf-8");
   } catch (err) {
-    logger.warn("Failed to load system_prompt.txt:", err.message);
+    logger.warn("Failed to load settings/system_prompt.txt:", err.message);
     return "You are a friendly AI assistant.";
   }
 }

@@ -1,4 +1,3 @@
-import fs from "fs";
 import crypto from "crypto";
 import {
   ActionRowBuilder,
@@ -11,7 +10,7 @@ import {
   TextInputBuilder,
   TextInputStyle,
 } from "discord.js";
-import { loadConfig } from "../utils/config.js";
+import { loadConfig, saveConfig } from "../utils/config.js";
 import {
   SECTIONS,
   resolveShowThinkingMode,
@@ -180,7 +179,7 @@ export async function handleConfigUIInteraction(interaction) {
       }
       pendingConfirms.delete(key);
       try {
-        fs.writeFileSync("config.json", JSON.stringify(pending.nextConfig, null, 2), "utf-8");
+        saveConfig(pending.nextConfig);
         const embed = new EmbedBuilder()
           .setColor(0x57F287)
           .setTitle("✅ Configuration Saved")

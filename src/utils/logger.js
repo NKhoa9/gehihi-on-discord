@@ -1,7 +1,8 @@
 import fs from "fs";
+import path from "path";
 
-const CONFIG_FILE = "config.json";
-const LOGGING_CONFIG_FILE = "logging.json";
+const CONFIG_FILE = path.resolve("settings/config.json");
+const LOGGING_CONFIG_FILE = path.resolve("settings/logging.json");
 
 export const LOG_LEVELS = ["debug", "info", "warn", "error"];
 
@@ -128,6 +129,7 @@ export function setLoggingMasterEnabled(enabled) {
     }
   } catch {}
   cfg.logging = !!enabled;
+  fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), "utf-8");
   return cfg.logging;
 }
@@ -143,6 +145,7 @@ export function loadLoggingConfig() {
       return mergeWithDefaults(parsed);
     }
     const defaults = mergeWithDefaults();
+    fs.mkdirSync(path.dirname(LOGGING_CONFIG_FILE), { recursive: true });
     fs.writeFileSync(LOGGING_CONFIG_FILE, JSON.stringify(defaults, null, 2), "utf-8");
     return defaults;
   } catch {
@@ -157,6 +160,7 @@ export function loadLoggingConfig() {
  */
 export function saveLoggingConfig(nextConfig) {
   const merged = mergeWithDefaults(nextConfig);
+  fs.mkdirSync(path.dirname(LOGGING_CONFIG_FILE), { recursive: true });
   fs.writeFileSync(LOGGING_CONFIG_FILE, JSON.stringify(merged, null, 2), "utf-8");
   return merged;
 }
