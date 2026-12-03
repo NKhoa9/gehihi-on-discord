@@ -14,7 +14,7 @@
   "show_thinking": "off",
   "thinking_effort": {
     "mode": "global",
-    "global": "low",
+    "global": "high",
     "local": {}
   },
   "models": {
@@ -30,7 +30,8 @@
       "flash-series"
     ],
     "search": [
-      "search-grounding"
+      "gemini-2-series",
+      "gemma-series"
     ],
     "live": [
       "live-series"
@@ -48,8 +49,6 @@
   },
   "greet_new_members": true,
   "feedback_system": true,
-  "disabled_channels": [
-    "1534924742228709496"
-  ],
+  "disabled_channels": [],
   "scheduled_tasks": []
 }
