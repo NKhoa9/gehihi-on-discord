@@ -22,7 +22,11 @@ Welcome to the Gemini Discord Bot codebase! This document provides a comprehensi
 - `src/ai/models.js` — Model registry management, series resolution, category and series manipulation.
 - `src/ai/router.js` — Dynamic prompt classification, model fallback router, comparison mode, one-shot prompt generation, and RAW AI input/output logging.
 - `src/core/channel_control.js` — Per-channel AI enable/disable management.
-- `src/core/config_ui.js` — Interactive `/config` hub, pre-filled Discord modals, syntax/type validation, draft retry, and Confirm/Cancel diff preview.
+- `src/core/config_schema.js` — Shared config section definitions, field metadata, input parsers, diff calculation, and validation used by both Discord `/config` and the Web Config GUI.
+- `src/core/config_ui.js` — Interactive `/config` hub, pre-filled Discord modals, draft retry, and Confirm/Cancel diff preview powered by `config_schema.js`.
+- `src/web/server.js` — Built-in Node `http` server exposing the Web Config GUI REST API and static frontend.
+- `src/web/auth.js` — Password/ephemeral-token and optional Discord OAuth2 authentication with HMAC-signed `HttpOnly` session cookies.
+- `src/web/public/` — Static single-page dashboard (`index.html`, `styles.css`, `app.js`) for managing config, models, thinking, logging, channels, and scheduled tasks.
 - `src/core/scheduler.js` — Autonomous scheduled tasks (random intervals or fixed daily UTC times).
 - `src/core/trigger.js` — Smart contextual response trigger algorithm (beta) vs classic random appear rate.
 - `src/core/emojis.js` — Server custom emoji awareness, prompt injection, and bidirectional name/ID resolution.
@@ -172,7 +176,19 @@ Persistent AI memory stored in `memories.json` with a two-tier classification:
 - `/join` / `/leave` — Voice channel controls.
 - `/kick`, `/ban`, `/unban`, `/timeout`, `/purge` — Standard moderation tools.
 
+### 13. Web Configuration Dashboard (`src/web/`)
+`bot.js` starts a lightweight built-in `http` server alongside the Discord client (`startWebServer`) to manage bot configuration from a browser:
+- **Shared Validation**: Reuses `src/core/config_schema.js` and `src/utils/config.js` so section edits and raw `config.json` edits go through the same validation and diff-confirmation flow as `/config`.
+- **Full Admin Parity**: Covers global AI pause/resume (`/pause_ai`), disabled channels (`/disable_ai`, `/enable_ai`), thinking effort & local model overrides (`/thinking_*`), model series/task pools & comparison mode (`/series_*`, `/model_*`, `/category_*`, `/compare*`), logging config & `bot.log` viewer (`/log_config`, `/logs`), and scheduled tasks (`/schedule_*`).
+- **Authentication**: Protected by `WEB_PASSWORD` (or ephemeral startup token) and/or Discord OAuth2 checked against `ADMINS`.
+
 ## Environment Variables (.env)
 - `DISCORD_TOKEN`: Your Discord bot token (required).
 - `GEMINI_API_KEY`: Your Google Gemini API key (required).
-- `ADMINS`: Comma-separated Discord User IDs authorized for admin commands.
+- `ADMINS`: Comma-separated Discord User IDs authorized for admin commands and Discord OAuth2 web login.
+- `PORT` / `WEB_PORT`: Port for the built-in Web Config GUI server (defaults to `3000`).
+- `WEB_HOST`: Bind address for the Web Config GUI server (defaults to `0.0.0.0`).
+- `WEB_ENABLED`: Set to `false` to disable the Web Config GUI server.
+- `WEB_PASSWORD` (or `WEB_ADMIN_TOKEN`): Admin password/token for Web Config GUI login (if unset and OAuth2 is disabled, an ephemeral startup token is logged to the console).
+- `WEB_SESSION_SECRET`: Secret used to sign Web Config GUI session cookies (auto-generated per boot if omitted).
+- `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `WEB_OAUTH_REDIRECT_URI`: Optional Discord OAuth2 credentials for "Login with Discord" in the Web Config GUI.
