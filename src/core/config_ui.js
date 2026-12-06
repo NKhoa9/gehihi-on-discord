@@ -52,7 +52,7 @@ function buildConfigHubPayload() {
       },
       {
         name: "💭 AI & Thinking",
-        value: `Model Mode: \`${cfg.model_mode || "flash-lite"}\`\nEffort: \`${te.mode || "global"} • ${te.global || "medium"}\`\nWindow: \`${cfg.thinking_window !== false ? "ON" : "OFF"}\` • Show: \`${resolveShowThinkingMode(cfg)}\``,
+        value: `Effort: \`${te.mode || "global"} • ${te.global || "medium"}\`\nWindow: \`${cfg.thinking_window !== false ? "ON" : "OFF"}\` • Show: \`${resolveShowThinkingMode(cfg)}\``,
         inline: true,
       },
       {

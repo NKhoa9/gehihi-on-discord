@@ -77,7 +77,7 @@
           <div class="card-header">
             <div>
               <h2>🔇 Disabled AI Channels</h2>
-              <p class="muted small">Equivalent to <code>/disable_ai</code> and <code>/enable_ai</code></p>
+              <p class="muted small">Block AI auto-responses, greetings, and scheduled messages per channel</p>
             </div>
           </div>
           <form id="disable-channel-form" class="inline-form">
@@ -100,7 +100,7 @@
           <div class="card-header">
             <div>
               <h2>🧠 Thinking Effort & Display</h2>
-              <p class="muted small">Equivalent to <code>/thinking_mode</code>, <code>/thinking_set</code>, <code>/thinking_show</code>, and <code>/thinking_check</code></p>
+              <p class="muted small">Configure global/local reasoning effort and how thoughts appear in chat</p>
             </div>
           </div>
           <form id="thinking-global-form" class="form-grid">
@@ -164,7 +164,7 @@
           <div class="card-header">
             <div>
               <h2>⚖️ Model Comparison Mode</h2>
-              <p class="muted small">Equivalent to <code>/compare</code>, <code>/compare_add</code>, <code>/compare_remove</code></p>
+              <p class="muted small">Query multiple models side-by-side in Discord</p>
             </div>
             <label class="switch-inline">
               <input id="compare-enabled" type="checkbox" />
@@ -183,7 +183,7 @@
             <div class="card-header">
               <div>
                 <h2>🎯 Task Categories (<code>user_config.json</code>)</h2>
-                <p class="muted small">Equivalent to <code>/set_models</code>, <code>/model_*</code>, <code>/category_*</code></p>
+                <p class="muted small">Assign model series pools or concrete model IDs to task categories</p>
               </div>
             </div>
             <form id="create-category-form" class="inline-form">
@@ -197,7 +197,7 @@
             <div class="card-header">
               <div>
                 <h2>📦 Series Pools (<code>models.json</code>)</h2>
-                <p class="muted small">Equivalent to <code>/series_*</code></p>
+                <p class="muted small">Manage ordered fallback model pools</p>
               </div>
             </div>
             <form id="create-series-form" class="inline-form">
@@ -215,7 +215,7 @@
           <div class="card-header">
             <div>
               <h2>🪵 Logging Configuration</h2>
-              <p class="muted small">Equivalent to <code>/log_config</code></p>
+              <p class="muted small">Manage master switch, output targets, levels, and categories</p>
             </div>
             <div class="btn-group">
               <button id="log-reset-btn" class="btn btn-sm btn-secondary" type="button">Reset Defaults</button>
@@ -300,7 +300,7 @@
           <div class="card-header">
             <div>
               <h2>⏰ Add Scheduled Task</h2>
-              <p class="muted small">Equivalent to <code>/schedule_add</code></p>
+              <p class="muted small">Configure random-interval or daily UTC scheduled AI messages</p>
             </div>
           </div>
           <form id="schedule-add-form" class="form-grid">

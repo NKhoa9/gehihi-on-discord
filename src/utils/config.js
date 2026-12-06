@@ -7,7 +7,6 @@ export const USER_CONFIG_FILE = path.resolve("settings/user_config.json");
 
 export const USER_CONFIG_KEYS = new Set([
   "voice_name",
-  "model_mode",
   "thinking_window",
   "show_thinking",
   "thinking_effort",

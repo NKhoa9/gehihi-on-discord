@@ -6,20 +6,8 @@ import { loadConfig, saveConfig } from "../utils/config.js";
 const MODELS_FILE = path.resolve("settings/models.json");
 
 export const DEFAULT_MODEL_REGISTRY = {
-  "flash-lite-series": [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite"
-  ],
-  "flash-series": [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-2.5-flash"
-  ],
   "gemma-series": [
-    "gemma-4-31b"
+    "gemma-4-31b-it"
   ],
   "live-series": [
     "gemini-3.8-live",
@@ -309,7 +297,7 @@ export function loadModelRegistry() {
  * Resolves an array containing category/series names or concrete model names
  * into a flat, deduplicated list of concrete model names.
  *
- * @param {string[]} list - e.g. ["flash-lite-series", "gemma-series"] or ["gemini-3.5-flash-lite"]
+ * @param {string[]} list - e.g. ["gemini-4-series", "gemma-series"] or ["gemini-3.5-flash-lite"]
  * @param {Record<string, string[]>} [registry] - Optional custom registry
  * @returns {string[]} Concrete model names in priority order
  */
@@ -336,7 +324,6 @@ export function resolveModelList(list, registry = loadModelRegistry()) {
 
 /**
  * Resolves active models for a specific bot task.
- * Note: CLASSIFIER is always gemini flash-lite!
  *
  * @param {"CLASSIFIER"|"SEARCH"|"THINKING"|"NORMAL"|"LIVE"|"IMAGE_GEN"|"VIDEO_GEN"} taskType
  * @param {object} [cfg] - Current config object from loadConfig()
@@ -344,21 +331,19 @@ export function resolveModelList(list, registry = loadModelRegistry()) {
  * @returns {string[]} List of concrete model names
  */
 export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModelRegistry()) {
-  const modelMode = cfg.model_mode || "flash-lite";
   const modelsCfg = cfg.models || {};
   const upperTask = (taskType || "NORMAL").toUpperCase();
   const lowerTask = (taskType || "normal").toLowerCase();
 
   switch (upperTask) {
     case "CLASSIFIER":
-      // Classifier is ALWAYS gemini flash-lite (lightweight and fast)
-      return resolveModelList(modelsCfg.classifier || ["flash-lite-series"], registry);
+      return resolveModelList(modelsCfg.classifier || modelsCfg.default || [], registry);
 
     case "SEARCH":
-      return resolveModelList(modelsCfg.search || ["flash-lite-series", "flash-series"], registry);
+      return resolveModelList(modelsCfg.search || modelsCfg.default || [], registry);
 
     case "THINKING":
-      return resolveModelList(modelsCfg.thinking || ["flash-series"], registry);
+      return resolveModelList(modelsCfg.thinking || modelsCfg.default || [], registry);
 
     case "LIVE":
       return resolveModelList(modelsCfg.live || ["live-series"], registry);
@@ -370,10 +355,7 @@ export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModel
       return resolveModelList(modelsCfg.video_gen || ["video-gen-series"], registry);
 
     case "NORMAL":
-      if (modelMode === "flash") {
-        return resolveModelList(modelsCfg.default_flash || modelsCfg.thinking || ["flash-series"], registry);
-      }
-      return resolveModelList(modelsCfg.default || ["flash-lite-series", "gemma-series"], registry);
+      return resolveModelList(modelsCfg.default || [], registry);
 
     default:
       // Custom task category from config.models
@@ -384,9 +366,6 @@ export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModel
       if (registry[lowerTask]) {
         return resolveModelList([lowerTask], registry);
       }
-      if (modelMode === "flash") {
-        return resolveModelList(modelsCfg.default_flash || modelsCfg.thinking || ["flash-series"], registry);
-      }
-      return resolveModelList(modelsCfg.default || ["flash-lite-series", "gemma-series"], registry);
+      return resolveModelList(modelsCfg.default || [], registry);
   }
 }

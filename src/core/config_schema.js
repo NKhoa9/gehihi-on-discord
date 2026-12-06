@@ -200,20 +200,12 @@ export const SECTIONS = {
   },
   ai_thinking: {
     label: "AI & Thinking",
-    description: "model_mode, thinking_effort, thinking_window, show_thinking",
+    description: "thinking_effort, thinking_window, show_thinking",
     emoji: "💭",
     title: "Edit AI & Thinking Settings",
     buildFields: (cfg) => {
       const te = cfg.thinking_effort || { mode: "global", global: "medium", local: {} };
       return [
-        {
-          id: "model_mode",
-          label: "model_mode (flash | flash-lite)",
-          value: String(cfg.model_mode || "flash-lite"),
-          type: "select",
-          options: ["flash-lite", "flash"],
-          help: "Default model tier for normal replies.",
-        },
         {
           id: "thinking_mode",
           label: "thinking_effort.mode (global | local)",
@@ -248,13 +240,6 @@ export const SECTIONS = {
       ];
     },
     validate: (raw, nextCfg, errors) => {
-      const mm = String(raw.model_mode ?? "").trim().toLowerCase();
-      if (mm !== "flash" && mm !== "flash-lite") {
-        errors.push(`**model_mode**: must be \`flash\` or \`flash-lite\` (got \`${raw.model_mode}\`).`);
-      } else {
-        nextCfg.model_mode = mm;
-      }
-
       if (!nextCfg.thinking_effort) nextCfg.thinking_effort = { mode: "global", global: "medium", local: {} };
       const tm = String(raw.thinking_mode ?? "").trim().toLowerCase();
       if (tm !== "global" && tm !== "local") {
@@ -385,9 +370,6 @@ export const SECTIONS = {
       }
       if (parsed.silence_duration_ms !== undefined && (!Number.isInteger(parsed.silence_duration_ms) || parsed.silence_duration_ms < 0)) {
         errors.push(`**silence_duration_ms**: must be an integer >= 0.`);
-      }
-      if (parsed.model_mode !== undefined && !["flash", "flash-lite"].includes(parsed.model_mode)) {
-        errors.push(`**model_mode**: must be \`flash\` or \`flash-lite\`.`);
       }
       if (parsed.show_thinking !== undefined && !["off", "spoiler", "visible", "embed", true, false].includes(parsed.show_thinking)) {
         errors.push(`**show_thinking**: must be \`off\`, \`spoiler\`, \`visible\`, or \`embed\`.`);

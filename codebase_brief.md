@@ -50,7 +50,6 @@ Settings are split between technical parameters in `settings/config.json` and ea
 - `random_appear_rate` — Probability (0–1) of the bot spontaneously responding to unmentioned messages in random mode, or base rate in smart mode (default: 0.2).
 - `silence_duration_ms` — Voice silence threshold before the bot considers the user done speaking (default: 200).
 - `voice_name` — Gemini Live voice persona (e.g., "Aoede", "Charon", "Fenrir", "Kore", "Puck").
-- `model_mode` — Default model selection preference (`flash` vs `flash-lite`).
 - `max_continuation` — Maximum number of `[CONTINUE]` multi-message follow-ups per reply (default: `3`).
 - `thinking_window` — Enables `<think>...</think>` scratchpad for non-Gemini models (default: `true`).
 - `show_thinking` — Controls displaying AI thoughts in chat: `"off"`, `"spoiler"`, `"visible"`, or `"embed"` (default: `"off"`).
@@ -153,20 +152,14 @@ Persistent AI memory stored in `memories.json` with a two-tier classification:
 
 ### 12. Admin, Moderation & Utility Commands
 **Admin Commands (Requires User ID to be in `ADMINS` inside `.env`)**:
+- `/admin_web` — Sends an ephemeral link/button to open the Admin Web Dashboard.
 - `/reset_memory` — Completely wipes the AI's saved memories for the server.
 - `/pause_ai` — Toggles pausing/unpausing the AI from generating text responses globally.
-- `/config` — Opens an interactive ephemeral configuration hub with section dropdowns, pre-filled modals, validation with draft-preserving retry, a raw `config.json` editor, and Confirm/Cancel diff preview before saving.
-- `/config_check` — Displays the complete bot configuration, model categories, series pools, disabled channels, and scheduled tasks in rich embeds (auto-chunked at 25 fields).
-- `/thinking_set` / `/thinking_mode` / `/thinking_check` / `/thinking_show` — Manages thinking effort (`low`/`medium`/`high`, global vs. local) and chat thinking display (`off`/`spoiler`/`visible`/`embed`).
-- `/feedback` — Toggles the `⬆️`/`⬇️` AI response feedback reaction system.
+- `/pause_temp [time]` / `/unpause_temp` — Temporarily pauses or resumes AI text responses.
 - `/logs [lines]` — Views recent log entries.
-- `/disable_ai [channel]` — Disables AI responses in a channel.
-- `/enable_ai [channel]` — Re-enables AI responses in a channel.
-- `/schedule_add` / `/schedule_remove` / `/schedule_toggle` / `/schedule_list` — Manages scheduled AI messages.
-- `/series_create` / `/series_delete` / `/series_add` / `/series_remove` / `/series_move` / `/series_list` — Manages model series in `models.json`.
-- `/category_create` / `/category_delete` / `/model_add` / `/model_remove` / `/model_move` / `/set_models` — Manages task categories in `config.json`.
-- `/compare` / `/compare_add` / `/compare_remove` / `/compare_models` — Manages multi-model side-by-side comparison mode.
 - `/add_image [name] [url|file]` — Adds an image to the bot's library.
+
+*(Configuration, model routing, thinking effort, logging config, disabled channels, comparison mode, feedback toggle, and scheduled tasks are managed through the Admin Web Dashboard via `/admin_web`.)*
 
 **Utility & Moderation Commands**:
 - `/ping` — Checks bot latency.
@@ -189,7 +182,6 @@ Persistent AI memory stored in `memories.json` with a two-tier classification:
 - `ADMINS`: Comma-separated Discord User IDs authorized for admin commands and Discord OAuth2 web login.
 - `PORT` / `WEB_PORT`: Port for the built-in Web Config GUI server (defaults to `3000`).
 - `WEB_HOST`: Bind address for the Web Config GUI server (defaults to `0.0.0.0`).
-- `WEB_ENABLED`: Set to `false` to disable the Web Config GUI server.
 - `WEB_PASSWORD` (or `WEB_ADMIN_TOKEN`): Admin password/token for Web Config GUI login (if unset and OAuth2 is disabled, an ephemeral startup token is logged to the console).
 - `WEB_SESSION_SECRET`: Secret used to sign Web Config GUI session cookies (auto-generated per boot if omitted).
 - `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `WEB_OAUTH_REDIRECT_URI`: Optional Discord OAuth2 credentials for "Login with Discord" in the Web Config GUI.

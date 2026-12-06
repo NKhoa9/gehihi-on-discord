@@ -132,9 +132,9 @@ function renderOverview() {
       sub: `Random rate: ${config.random_appear_rate ?? 0.2} • Max history: ${config.max_history ?? 30}`,
     },
     {
-      title: "Model & Thinking",
-      value: `${config.model_mode || "flash-lite"} (${te.mode || "global"}: ${te.global || "medium"})`,
-      sub: `Show thinking: ${config.show_thinking || "off"}`,
+      title: "Thinking Effort",
+      value: `${te.mode || "global"}: ${te.global || "medium"}`,
+      sub: `Show thinking: ${config.show_thinking || "off"} • Window: ${config.thinking_window !== false ? "ON" : "OFF"}`,
     },
     {
       title: "Memory & Greet",

@@ -1,6 +1,5 @@
 {
   "voice_name": "Aoede",
-  "model_mode": "flash-lite",
   "thinking_window": true,
   "show_thinking": "off",
   "thinking_effort": {

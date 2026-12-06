@@ -225,12 +225,24 @@ function resolvePort() {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 3000;
 }
 
-export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTaskStart } = {}) {
-  if (process.env.WEB_ENABLED === "false") {
-    logger.log("[WebUI] Disabled via WEB_ENABLED=false");
-    return null;
+export function getWebDashboardUrl() {
+  const explicit = (process.env.WEB_URL || process.env.WEB_PUBLIC_URL || "").trim();
+  if (explicit) return explicit.replace(/\/+$/, "");
+
+  const oauthRedirect = (process.env.WEB_OAUTH_REDIRECT_URI || "").trim();
+  if (oauthRedirect) {
+    try {
+      return new URL(oauthRedirect).origin;
+    } catch {}
   }
 
+  const port = resolvePort();
+  const rawHost = (process.env.WEB_HOST || "").trim();
+  const host = (!rawHost || rawHost === "0.0.0.0" || rawHost === "::") ? "localhost" : rawHost;
+  return `http://${host}:${port}`;
+}
+
+export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTaskStart } = {}) {
   initWebAuth();
   const port = resolvePort();
   const host = process.env.WEB_HOST || "0.0.0.0";
