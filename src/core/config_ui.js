@@ -61,7 +61,7 @@ function buildConfigHubPayload() {
         inline: true,
       }
     )
-    .setFooter({ text: "Changes require confirmation before writing to config.json" });
+    .setFooter({ text: "Changes require confirmation before saving" });
 
   const selectMenu = new StringSelectMenuBuilder()
     .setCustomId("cfg_ui:section")
@@ -186,7 +186,7 @@ export async function handleConfigUIInteraction(interaction) {
           .setDescription(pending.diffText);
         await interaction.update({ embeds: [embed], components: [] });
       } catch (err) {
-        await interaction.update({ content: `❌ Failed to save \`config.json\`: ${err.message}`, embeds: [], components: [] });
+        await interaction.update({ content: `❌ Failed to save configuration: ${err.message}`, embeds: [], components: [] });
       }
       return true;
     }
@@ -262,7 +262,7 @@ export async function handleConfigUIInteraction(interaction) {
     const confirmEmbed = new EmbedBuilder()
       .setColor(0xFEE75C)
       .setTitle(`📝 Confirm Changes (${section.label})`)
-      .setDescription(`Review the changes below before saving to \`config.json\`:\n\n${diffText}`);
+      .setDescription(`Review the changes below before saving:\n\n${diffText}`);
 
     const confirmRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`cfg_ui:confirm:${confirmId}`).setLabel("Confirm & Save").setEmoji("✅").setStyle(ButtonStyle.Success),

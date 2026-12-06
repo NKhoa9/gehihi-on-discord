@@ -15,7 +15,8 @@ Welcome to the Gemini Discord Bot codebase! This document provides a comprehensi
 - `src/bot.js` — Main bot logic: Discord client, message handling, Gemini API integration, memory system, slash commands.
 - `src/voice.js` — Voice channel module: Gemini Live WebSocket, audio pipeline, join/leave logic.
 - `settings/models.json` — Model series registry for named model pools.
-- `settings/config.json` — Central configuration file for all quick-change settings (models, rates, voice, etc.).
+- `settings/config.json` — Technical configuration parameters (logging toggle, history limits, temp memory, response rates, silence threshold).
+- `settings/user_config.json` — User-facing configuration (voice persona, model mode, thinking settings, task models, compare mode, greetings, feedback, disabled channels, scheduled tasks).
 - `settings/logging.json` — Logging level, category, and output configuration.
 - `settings/system_prompt.txt` — The core system prompt containing instructions and persona for the AI.
 - `memories.json` — Persistent AI memory storage (per-guild, auto-generated, gitignored).
@@ -39,8 +40,8 @@ Welcome to the Gemini Discord Bot codebase! This document provides a comprehensi
 
 ## Core Features & Architecture
 
-### 1. Centralized Configuration (`config.json`)
-All tunable settings live in `config.json` for quick changes without touching code:
+### 1. Split Configuration (`settings/config.json` & `settings/user_config.json`)
+Settings are split between technical parameters in `settings/config.json` and easy user-facing preferences in `settings/user_config.json` (merged transparently by `loadConfig()` and split back on `saveConfig()`):
 - `logging` — Toggle file logging on/off (default: `true`). Console logging always remains active regardless of this setting.
 - `debug_logging` — Toggle ultra-detailed step-by-step debug logging (default: `true`).
 - `show_errors_in_chat` — If `false`, massive model fallback errors are hidden from the Discord chat and replaced with a compact warning, keeping chat clean (default: `false`).

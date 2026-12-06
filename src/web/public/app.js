@@ -669,7 +669,7 @@ function wireEvents() {
       $("confirm-modal").classList.add("hidden");
       state.app = res.state;
       renderAll();
-      showToast("Configuration saved to config.json.", "success");
+      showToast("Configuration saved.", "success");
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -828,7 +828,7 @@ function wireEvents() {
   $("raw-reload-btn").onclick = renderRawJson;
   $("raw-review-btn").onclick = () => {
     $("raw-errors").classList.add("hidden");
-    previewAndConfirmSection("raw_json", { raw_json: $("raw-json-editor").value }, $("raw-errors"), "Raw config.json");
+    previewAndConfirmSection("raw_json", { raw_json: $("raw-json-editor").value }, $("raw-errors"), "Raw Configuration");
   };
 }
 

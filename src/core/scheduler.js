@@ -5,7 +5,7 @@ import { logger } from "../utils/logger.js";
 /**
  * Scheduled Tasks Module
  * 
- * Tasks are stored in config.json under "scheduled_tasks" as an array:
+ * Tasks are stored in settings/user_config.json under "scheduled_tasks" as an array:
  * [
  *   {
  *     "id": "abc123",

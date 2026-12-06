@@ -334,10 +334,10 @@ export const SECTIONS = {
     },
   },
   raw_json: {
-    label: "Raw config.json",
-    description: "Edit the full config.json directly with syntax validation",
+    label: "Raw Config (JSON)",
+    description: "Edit the combined config.json + user_config.json with syntax validation",
     emoji: "📝",
-    title: "Edit Raw config.json",
+    title: "Edit Raw Configuration",
     buildFields: (cfg) => {
       let jsonStr = JSON.stringify(cfg, null, 2);
       if (jsonStr.length > 3950) {
@@ -346,10 +346,10 @@ export const SECTIONS = {
       return [
         {
           id: "raw_json",
-          label: "config.json (valid JSON object)",
+          label: "Configuration (valid JSON object)",
           value: jsonStr,
           type: "json",
-          help: "Edit the full config.json document directly.",
+          help: "Edit the combined configuration document directly (auto-split into config.json & user_config.json on save).",
         },
       ];
     },

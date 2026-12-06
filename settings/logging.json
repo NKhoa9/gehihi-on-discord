@@ -13,7 +13,7 @@
   "categories": {
     "ai_raw_input": true,
     "ai_raw_output": true,
-    "ai_system_prompt": true,
+    "ai_system_prompt": false,
     "ai_routing": true,
     "triggers": true,
     "discord": true,

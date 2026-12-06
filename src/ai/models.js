@@ -107,7 +107,7 @@ export function deleteCustomSeries(seriesName) {
 }
 
 /**
- * Creates a new custom task category in config.json.
+ * Creates a new custom task category in user_config.json.
  */
 export function createTaskCategory(categoryName, initialItems = []) {
   const cleanName = (categoryName || "").trim().toLowerCase().replace(/\s+/g, "_");
@@ -130,7 +130,7 @@ export function createTaskCategory(categoryName, initialItems = []) {
 }
 
 /**
- * Deletes a task category from config.json.
+ * Deletes a task category from user_config.json.
  */
 export function deleteTaskCategory(categoryName) {
   const cleanName = (categoryName || "").trim().toLowerCase();
@@ -153,7 +153,7 @@ export function getAllSeriesNames(registry = loadModelRegistry()) {
 }
 
 /**
- * Returns all task category names in config.json.
+ * Returns all task category names in user_config.json.
  */
 export function getAllTaskCategories(cfg = loadConfig()) {
   return Object.keys(cfg.models || {});
@@ -225,7 +225,7 @@ export function moveModelInSeries(series, model, { direction, position }) {
 }
 
 /**
- * Adds an item (series or model) to a task category in config.json.
+ * Adds an item (series or model) to a task category in user_config.json.
  */
 export function addModelToTask(category, item, position = null) {
   const cfg = loadConfig();
@@ -248,7 +248,7 @@ export function addModelToTask(category, item, position = null) {
 }
 
 /**
- * Removes an item from a task category in config.json.
+ * Removes an item from a task category in user_config.json.
  */
 export function removeModelFromTask(category, item) {
   const cfg = loadConfig();
@@ -267,7 +267,7 @@ export function removeModelFromTask(category, item) {
 }
 
 /**
- * Moves an item within a task category in config.json.
+ * Moves an item within a task category in user_config.json.
  */
 export function moveModelInTask(category, item, { direction, position }) {
   const cfg = loadConfig();

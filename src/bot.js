@@ -404,7 +404,7 @@ const commands = [
         .setAutocomplete(true)),
   new SlashCommandBuilder()
     .setName("model_add")
-    .setDescription("[Admin] Add a series or model to a task category in config.json")
+    .setDescription("[Admin] Add a series or model to a task category in user_config.json")
     .addStringOption(option =>
       option.setName('category')
         .setDescription('The task category (built-in or custom)')
@@ -421,7 +421,7 @@ const commands = [
         .setMinValue(1)),
   new SlashCommandBuilder()
     .setName("model_remove")
-    .setDescription("[Admin] Remove a series or model from a task category in config.json")
+    .setDescription("[Admin] Remove a series or model from a task category in user_config.json")
     .addStringOption(option =>
       option.setName('category')
         .setDescription('The task category (built-in or custom)')
@@ -433,7 +433,7 @@ const commands = [
         .setRequired(true)),
   new SlashCommandBuilder()
     .setName("model_move")
-    .setDescription("[Admin] Move a series or model's priority (up/down/top/bottom) in config.json")
+    .setDescription("[Admin] Move a series or model's priority (up/down/top/bottom) in user_config.json")
     .addStringOption(option =>
       option.setName('category')
         .setDescription('The task category (built-in or custom)')
@@ -515,12 +515,12 @@ const commands = [
     .addStringOption(option => option.setName('name').setDescription('Series name to delete').setRequired(true)),
   new SlashCommandBuilder()
     .setName("category_create")
-    .setDescription("[Admin] Create a new custom task category in config.json")
+    .setDescription("[Admin] Create a new custom task category in user_config.json")
     .addStringOption(option => option.setName('name').setDescription('Category name (e.g. creative)').setRequired(true))
     .addStringOption(option => option.setName('items').setDescription('Comma-separated initial series/models (optional)').setRequired(false)),
   new SlashCommandBuilder()
     .setName("category_delete")
-    .setDescription("[Admin] Delete a custom task category from config.json")
+    .setDescription("[Admin] Delete a custom task category from user_config.json")
     .addStringOption(option => option.setName('name').setDescription('Category name to delete').setRequired(true)),
   // ── Thinking Effort Commands ────────────────────────────────────────────
   new SlashCommandBuilder()
@@ -1843,7 +1843,7 @@ client.on("interactionCreate", async (interaction) => {
       }
 
       const imgCount = getSavedImagesList().length;
-      embeds[embeds.length - 1].setFooter({ text: `Image library: ${imgCount} image(s) | Config loaded from settings/config.json` });
+      embeds[embeds.length - 1].setFooter({ text: `Image library: ${imgCount} image(s) | Config loaded from settings/config.json & settings/user_config.json` });
       return interaction.reply({ embeds: embeds.slice(0, 10), flags: MessageFlags.Ephemeral });
     }
 
@@ -2222,7 +2222,7 @@ client.on("interactionCreate", async (interaction) => {
       return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
     }
 
-    // ── Task Models Management Commands (config.json) ──────────────────────
+    // ── Task Models Management Commands (user_config.json) ─────────────────
     if (interaction.commandName === "model_add") {
       const category = interaction.options.getString('category');
       const item = interaction.options.getString('item').trim();
