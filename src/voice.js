@@ -15,12 +15,18 @@ import ffmpegStatic from 'ffmpeg-static';
 import { PassThrough } from 'stream';
 import { getTaskModels } from './ai/models.js';
 import { loadConfig } from './utils/config.js';
-
-const GEMINI_LIVE_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
+import { getHardcodedApiKeys, getDonatedApiKeys } from './core/keys.js';
 
 export const voiceSessions = new Map();
 
 export async function joinAndStartLive(interaction, logger, modelIndex = 0, isReconnect = false) {
+  const apiKey = getHardcodedApiKeys()[0] || getDonatedApiKeys()[0] || process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    if (!isReconnect) return interaction.reply({ content: '⚠️ No Gemini API key is configured! Add one in the Admin Web Dashboard.', ephemeral: true });
+    return;
+  }
+  const geminiLiveUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey}`;
+
   const config = loadConfig();
   const MODELS_LIVE = getTaskModels("LIVE", config);
   const SILENCE_DURATION = config.silence_duration_ms ?? 300;
@@ -64,7 +70,7 @@ export async function joinAndStartLive(interaction, logger, modelIndex = 0, isRe
     return interaction.followUp('Failed to join voice channel within 20 seconds.');
   }
 
-  const ws = new WebSocket(GEMINI_LIVE_URL);
+  const ws = new WebSocket(geminiLiveUrl);
   const audioPlayer = createAudioPlayer();
   connection.subscribe(audioPlayer);
 

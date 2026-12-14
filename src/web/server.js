@@ -42,7 +42,16 @@ import {
   addModelToTask,
   removeModelFromTask,
   moveModelInTask,
+  fetchGoogleModels,
+  getCachedGoogleModels,
 } from "../ai/models.js";
+import {
+  addHardcodedKey,
+  removeHardcodedKey,
+  addKey,
+  removeKey,
+  getMaskedKeysSummary,
+} from "../core/keys.js";
 import {
   initWebAuth,
   getAuthenticatedUser,
@@ -180,6 +189,8 @@ function buildStatePayload(client, port, getAIPaused) {
     config: cfg,
     sections: getWebSectionsSchema(cfg),
     models: loadModelRegistry(),
+    googleModels: getCachedGoogleModels(),
+    keys: getMaskedKeysSummary(),
     logging: {
       master: isLoggingMasterEnabled(),
       config: loadLoggingConfig(),
@@ -470,6 +481,76 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
           cfg.model_compare = current;
           saveConfig(cfg);
           return sendJson(res, 200, { model_compare: cfg.model_compare });
+        }
+
+        if ((req.method === "GET" || req.method === "POST") && pathname === "/api/models/google/fetch") {
+          const force = req.method === "POST" || url.searchParams.get("refresh") === "1";
+          const result = await fetchGoogleModels({ force });
+          if (result.error && result.models.length === 0) {
+            return sendJson(res, 400, { error: result.error, googleModels: result });
+          }
+          return sendJson(res, 200, { googleModels: result });
+        }
+
+        if (req.method === "GET" && pathname === "/api/keys") {
+          return sendJson(res, 200, { keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "POST" && pathname === "/api/keys/hardcoded") {
+          const body = await readJsonBody(req);
+          const result = addHardcodedKey(body.key, body.label);
+          if (!result.success) {
+            return sendJson(res, 400, { error: result.error });
+          }
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if ((req.method === "DELETE" || req.method === "POST") && pathname === "/api/keys/hardcoded/remove") {
+          const body = await readJsonBody(req);
+          const id = body.id || url.searchParams.get("id");
+          const result = removeHardcodedKey(id);
+          if (!result.success) {
+            return sendJson(res, 400, { error: result.error });
+          }
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "DELETE" && pathname === "/api/keys/hardcoded") {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const id = body.id || url.searchParams.get("id");
+          const result = removeHardcodedKey(id);
+          if (!result.success) {
+            return sendJson(res, 400, { error: result.error });
+          }
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "POST" && pathname === "/api/keys/donated") {
+          const body = await readJsonBody(req);
+          const key = String(body.key || "").trim();
+          if (!key) {
+            return sendJson(res, 400, { error: "API key cannot be empty." });
+          }
+          const result = addKey(body.userId, body.username, key);
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if ((req.method === "DELETE" || req.method === "POST") && pathname === "/api/keys/donated/remove") {
+          const body = await readJsonBody(req);
+          const userId = String(body.userId || url.searchParams.get("userId") || "").trim();
+          if (!userId) return sendJson(res, 400, { error: "userId is required." });
+          const removed = removeKey(userId);
+          if (!removed) return sendJson(res, 404, { error: "Donated key not found." });
+          return sendJson(res, 200, { removed: true, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "DELETE" && pathname === "/api/keys/donated") {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const userId = String(body.userId || url.searchParams.get("userId") || "").trim();
+          if (!userId) return sendJson(res, 400, { error: "userId is required." });
+          const removed = removeKey(userId);
+          if (!removed) return sendJson(res, 404, { error: "Donated key not found." });
+          return sendJson(res, 200, { removed: true, keys: getMaskedKeysSummary() });
         }
 
         if (req.method === "PUT" && pathname === "/api/logging") {

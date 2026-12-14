@@ -63,6 +63,7 @@
       <button class="tab" data-tab="sections">Config Sections</button>
       <button class="tab" data-tab="thinking">Thinking Effort</button>
       <button class="tab" data-tab="models">Models & Routing</button>
+      <button class="tab" data-tab="keys">API Keys</button>
       <button class="tab" data-tab="logging">Logging & Logs</button>
       <button class="tab" data-tab="schedule">Scheduled Tasks</button>
       <button class="tab" data-tab="raw">Raw JSON</button>
@@ -146,7 +147,7 @@
             </div>
           </div>
           <form id="thinking-local-form" class="inline-form">
-            <input id="thinking-local-model" type="text" placeholder="Model name (e.g. gemini-3.8-flash)" required />
+            <input id="thinking-local-model" type="text" list="known-models-datalist" placeholder="Model name (e.g. gemini-3.8-flash)" required />
             <select id="thinking-local-effort">
               <option value="low">low</option>
               <option value="medium" selected>medium</option>
@@ -160,6 +161,22 @@
 
       <!-- Tab: Models & Routing -->
       <section id="tab-models" class="tab-panel hidden">
+        <datalist id="known-models-datalist"></datalist>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🌐 Google Models Catalog</h2>
+              <p class="muted small" id="google-models-status">Fetch available models from Google Gemini API to populate Add dropdowns.</p>
+            </div>
+            <div class="btn-group">
+              <span id="google-models-count" class="pill pill-muted">0 models</span>
+              <button id="fetch-google-models-btn" type="button" class="btn btn-sm btn-primary">🔄 Fetch Models from Google</button>
+            </div>
+          </div>
+          <div id="google-models-error" class="alert alert-error hidden"></div>
+        </div>
+
         <div class="card">
           <div class="card-header">
             <div>
@@ -171,10 +188,7 @@
               <span>Enabled</span>
             </label>
           </div>
-          <form id="compare-add-form" class="inline-form">
-            <input id="compare-model-input" type="text" placeholder="Model name to add to comparison" />
-            <button type="submit" class="btn btn-primary">Add Model</button>
-          </form>
+          <div id="compare-add-picker"></div>
           <div id="compare-models-list" class="chip-list"></div>
         </div>
 
@@ -205,6 +219,65 @@
               <button type="submit" class="btn btn-secondary">Create Series</button>
             </form>
             <div id="series-pools-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: API Keys -->
+      <section id="tab-keys" class="tab-panel hidden">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔐 Hardcoded / Primary Keys</h2>
+                <p class="muted small">Primary <code>GEMINI_API_KEY</code> in <code>.env</code> and extra hardcoded fallback keys. Changes apply immediately.</p>
+              </div>
+            </div>
+            <form id="hardcoded-key-form" class="stack">
+              <div class="form-grid">
+                <label class="field">
+                  <span>Label (optional)</span>
+                  <input id="hardcoded-key-label" type="text" placeholder="e.g. Primary Key / Backup Key" />
+                </label>
+                <label class="field">
+                  <span>Gemini API Key</span>
+                  <input id="hardcoded-key-value" type="password" placeholder="AIza..." required />
+                </label>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Add Hardcoded Key</button>
+              </div>
+            </form>
+            <div id="hardcoded-keys-list" class="list-rows"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🤝 Donated Keys</h2>
+                <p class="muted small">Fallback keys stored in <code>lib/donated_keys.json</code> used when primary keys hit quota.</p>
+              </div>
+            </div>
+            <form id="donated-key-form" class="stack">
+              <div class="form-grid">
+                <label class="field">
+                  <span>Username / Label (optional)</span>
+                  <input id="donated-key-username" type="text" placeholder="e.g. Alice" />
+                </label>
+                <label class="field">
+                  <span>User ID (optional)</span>
+                  <input id="donated-key-userid" type="text" placeholder="Discord User ID (auto if blank)" />
+                </label>
+                <label class="field full-span">
+                  <span>Gemini API Key</span>
+                  <input id="donated-key-value" type="password" placeholder="AIza..." required />
+                </label>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Add Donated Key</button>
+              </div>
+            </form>
+            <div id="donated-keys-list" class="list-rows"></div>
           </div>
         </div>
       </section>

@@ -1,6 +1,7 @@
 const state = {
   app: null,
   pendingConfirm: null,
+  autoFetchedGoogle: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -122,9 +123,11 @@ function renderTopbar() {
 }
 
 function renderOverview() {
-  const { config, bot, logging, scheduledTasks } = state.app;
+  const { config, logging, scheduledTasks, keys } = state.app;
   const te = config.thinking_effort || { mode: "global", global: "medium", local: {} };
   const activeLevels = Object.entries(logging.config.levels || {}).filter(([, v]) => v).map(([k]) => k).join(", ") || "none";
+  const hardcodedCount = keys?.hardcoded?.length || 0;
+  const donatedCount = keys?.donated?.length || 0;
   const cards = [
     {
       title: "Response Mode",
@@ -145,6 +148,11 @@ function renderOverview() {
       title: "Logging & Scheduler",
       value: logging.master ? "Logging ON" : "Logging OFF",
       sub: `Levels: ${activeLevels} • Tasks: ${scheduledTasks.length}`,
+    },
+    {
+      title: "API Keys",
+      value: `${hardcodedCount} primary • ${donatedCount} donated`,
+      sub: hardcodedCount + donatedCount > 0 ? "Active for AI & Google fetch" : "No keys configured",
     },
   ];
 
@@ -319,10 +327,237 @@ function renderThinking() {
   });
 }
 
+function getAvailableModelEntries() {
+  const { config, models, googleModels } = state.app || {};
+  const map = new Map();
+
+  for (const gm of googleModels?.models || []) {
+    if (!gm?.id) continue;
+    map.set(gm.id, {
+      id: gm.id,
+      sub: gm.displayName && gm.displayName !== gm.id ? `${gm.displayName} (Google)` : "Google Gemini API",
+    });
+  }
+
+  for (const list of Object.values(models || {})) {
+    for (const m of list || []) {
+      if (m && !map.has(m)) {
+        map.set(m, { id: m, sub: "From models.json" });
+      }
+    }
+  }
+
+  const seriesSet = new Set(Object.keys(models || {}));
+  for (const list of Object.values(config?.models || {})) {
+    for (const item of list || []) {
+      if (item && !seriesSet.has(item) && !map.has(item)) {
+        map.set(item, { id: item, sub: "From user_config.json" });
+      }
+    }
+  }
+
+  return [...map.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function renderAddDropdownMarkup(kind, target, label = "+ Add") {
+  return `
+    <div class="add-dropdown" data-picker-kind="${escapeHtml(kind)}" data-picker-target="${escapeHtml(target)}">
+      <button type="button" class="btn btn-xs btn-primary add-dropdown-trigger">${escapeHtml(label)}</button>
+      <div class="add-dropdown-menu hidden">
+        <input type="text" class="add-dropdown-search" placeholder="Filter or type custom ID..." />
+        <div class="add-dropdown-options"></div>
+      </div>
+    </div>
+  `;
+}
+
+function closeAllAddDropdowns(exceptEl = null) {
+  document.querySelectorAll(".add-dropdown-menu").forEach((menu) => {
+    if (exceptEl && menu === exceptEl) return;
+    menu.classList.add("hidden");
+  });
+}
+
+function buildPickerGroups(kind, target) {
+  const { config, models } = state.app || {};
+  const allModels = getAvailableModelEntries();
+  const seriesNames = Object.keys(models || {}).sort((a, b) => a.localeCompare(b));
+
+  if (kind === "task") {
+    const existing = new Set(config?.models?.[target] || []);
+    return [
+      {
+        title: "📦 Series Pools",
+        items: seriesNames
+          .filter((s) => !existing.has(s))
+          .map((s) => ({
+            value: s,
+            sub: `${(models[s] || []).length} model(s) in pool`,
+          })),
+      },
+      {
+        title: "🌐 Models",
+        items: allModels
+          .filter((m) => !existing.has(m.id))
+          .map((m) => ({ value: m.id, sub: m.sub })),
+      },
+    ];
+  }
+
+  if (kind === "series") {
+    const existing = new Set(models?.[target] || []);
+    return [
+      {
+        title: "🌐 Models",
+        items: allModels
+          .filter((m) => !existing.has(m.id))
+          .map((m) => ({ value: m.id, sub: m.sub })),
+      },
+    ];
+  }
+
+  if (kind === "compare") {
+    const existing = new Set(config?.model_compare?.models || []);
+    return [
+      {
+        title: "📦 Series Pools",
+        items: seriesNames
+          .filter((s) => !existing.has(s))
+          .map((s) => ({
+            value: s,
+            sub: `${(models[s] || []).length} model(s) in pool`,
+          })),
+      },
+      {
+        title: "🌐 Models",
+        items: allModels
+          .filter((m) => !existing.has(m.id))
+          .map((m) => ({ value: m.id, sub: m.sub })),
+      },
+    ];
+  }
+
+  return [];
+}
+
+function renderPickerOptions(container, kind, target, query = "") {
+  const optionsEl = container.querySelector(".add-dropdown-options");
+  const q = query.trim().toLowerCase();
+  const groups = buildPickerGroups(kind, target);
+  let html = "";
+  let totalMatched = 0;
+  let exactMatch = false;
+
+  for (const grp of groups) {
+    const filtered = grp.items.filter((item) => {
+      if (!q) return true;
+      return item.value.toLowerCase().includes(q) || (item.sub || "").toLowerCase().includes(q);
+    });
+    if (filtered.length === 0) continue;
+    totalMatched += filtered.length;
+    if (filtered.some((i) => i.value.toLowerCase() === q)) exactMatch = true;
+
+    html += `<div class="add-dropdown-group">${escapeHtml(grp.title)}</div>`;
+    html += filtered.map((item) => `
+      <button type="button" class="add-dropdown-item" data-pick-value="${escapeHtml(item.value)}">
+        <span class="item-title">${escapeHtml(item.value)}</span>
+        ${item.sub ? `<span class="item-sub">${escapeHtml(item.sub)}</span>` : ""}
+      </button>
+    `).join("");
+  }
+
+  if (totalMatched === 0 && !q) {
+    html = `<div class="add-dropdown-empty">No remaining options. Click "Fetch Models from Google" above or type a custom ID.</div>`;
+  }
+
+  const trimmedRaw = query.trim();
+  if (trimmedRaw && !exactMatch) {
+    html += `
+      <div class="add-dropdown-group">Custom</div>
+      <button type="button" class="add-dropdown-item" data-pick-value="${escapeHtml(trimmedRaw)}">
+        <span class="item-title">+ Add "${escapeHtml(trimmedRaw)}"</span>
+        <span class="item-sub">Use custom model or series ID</span>
+      </button>
+    `;
+  }
+
+  optionsEl.innerHTML = html;
+  optionsEl.querySelectorAll("[data-pick-value]").forEach((btn) => {
+    btn.onclick = async () => {
+      const value = btn.dataset.pickValue;
+      closeAllAddDropdowns();
+      if (kind === "task") {
+        await postModelAction("/api/models/task", { action: "add_item", category: target, item: value });
+      } else if (kind === "series") {
+        await postModelAction("/api/models/series", { action: "add_model", series: target, model: value });
+      } else if (kind === "compare") {
+        const current = state.app.config.model_compare?.models || [];
+        if (!current.includes(value)) {
+          await updateCompare({ models: [...current, value] });
+        }
+      }
+    };
+  });
+}
+
+function bindAddDropdowns() {
+  document.querySelectorAll(".add-dropdown").forEach((wrap) => {
+    const trigger = wrap.querySelector(".add-dropdown-trigger");
+    const menu = wrap.querySelector(".add-dropdown-menu");
+    const search = wrap.querySelector(".add-dropdown-search");
+    const kind = wrap.dataset.pickerKind;
+    const target = wrap.dataset.pickerTarget;
+
+    trigger.onclick = (e) => {
+      e.stopPropagation();
+      const wasHidden = menu.classList.contains("hidden");
+      closeAllAddDropdowns();
+      if (wasHidden) {
+        search.value = "";
+        renderPickerOptions(wrap, kind, target, "");
+        menu.classList.remove("hidden");
+        search.focus();
+      }
+    };
+
+    menu.onclick = (e) => e.stopPropagation();
+    search.oninput = () => renderPickerOptions(wrap, kind, target, search.value);
+    search.onkeydown = (e) => {
+      if (e.key === "Escape") {
+        closeAllAddDropdowns();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const first = wrap.querySelector(".add-dropdown-item[data-pick-value]");
+        if (first) first.click();
+      }
+    };
+  });
+}
+
 function renderModels() {
-  const { config, models } = state.app;
+  const { config, models, googleModels } = state.app;
+  const gModels = googleModels?.models || [];
+  $("google-models-count").textContent = `${gModels.length} model${gModels.length === 1 ? "" : "s"}`;
+  $("google-models-count").className = gModels.length > 0 ? "pill pill-success" : "pill pill-muted";
+  $("google-models-status").textContent = googleModels?.fetchedAt
+    ? `Loaded ${gModels.length} model(s) from Google (${new Date(googleModels.fetchedAt).toLocaleString()}).`
+    : "Fetch available models from Google Gemini API to populate Add dropdowns.";
+
+  const errBox = $("google-models-error");
+  if (googleModels?.error) {
+    errBox.textContent = googleModels.error;
+    errBox.classList.remove("hidden");
+  } else {
+    errBox.classList.add("hidden");
+  }
+
+  $("known-models-datalist").innerHTML = getAvailableModelEntries()
+    .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
+    .join("");
+
   const compare = config.model_compare || { enabled: false, models: [] };
   $("compare-enabled").checked = Boolean(compare.enabled);
+  $("compare-add-picker").innerHTML = renderAddDropdownMarkup("compare", "compare", "+ Add Model to Comparison");
 
   const cmpEl = $("compare-models-list");
   cmpEl.innerHTML = (compare.models || []).length === 0
@@ -361,10 +596,9 @@ function renderModels() {
           </div>
         `).join("")}
       </div>
-      <form class="inline-form compact task-add-form" data-cat="${escapeHtml(cat)}">
-        <input type="text" placeholder="Add series or model..." required />
-        <button type="submit" class="btn btn-xs btn-primary">Add</button>
-      </form>
+      <div class="inline-form compact">
+        ${renderAddDropdownMarkup("task", cat, "+ Add Series / Model")}
+      </div>
     </div>
   `).join("");
 
@@ -387,24 +621,17 @@ function renderModels() {
           </div>
         `).join("")}
       </div>
-      <form class="inline-form compact series-add-form" data-series="${escapeHtml(series)}">
-        <input type="text" placeholder="Add model ID..." required />
-        <button type="submit" class="btn btn-xs btn-primary">Add</button>
-      </form>
+      <div class="inline-form compact">
+        ${renderAddDropdownMarkup("series", series, "+ Add Model")}
+      </div>
     </div>
   `).join("");
 
   bindModelActions();
+  bindAddDropdowns();
 }
 
 function bindModelActions() {
-  document.querySelectorAll(".task-add-form").forEach((form) => {
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const input = form.querySelector("input");
-      await postModelAction("/api/models/task", { action: "add_item", category: form.dataset.cat, item: input.value.trim() });
-    };
-  });
   document.querySelectorAll("[data-task-remove]").forEach((btn) => {
     btn.onclick = () => postModelAction("/api/models/task", { action: "remove_item", category: btn.dataset.taskRemove, item: btn.dataset.item });
   });
@@ -415,13 +642,6 @@ function bindModelActions() {
     btn.onclick = () => postModelAction("/api/models/task", { action: "delete", category: btn.dataset.deleteCat });
   });
 
-  document.querySelectorAll(".series-add-form").forEach((form) => {
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const input = form.querySelector("input");
-      await postModelAction("/api/models/series", { action: "add_model", series: form.dataset.series, model: input.value.trim() });
-    };
-  });
   document.querySelectorAll("[data-series-remove]").forEach((btn) => {
     btn.onclick = () => postModelAction("/api/models/series", { action: "remove_model", series: btn.dataset.seriesRemove, model: btn.dataset.model });
   });
@@ -431,6 +651,100 @@ function bindModelActions() {
   document.querySelectorAll("[data-delete-series]").forEach((btn) => {
     btn.onclick = () => postModelAction("/api/models/series", { action: "delete", series: btn.dataset.deleteSeries });
   });
+}
+
+function renderKeys() {
+  const keys = state.app?.keys || { hardcoded: [], donated: [] };
+
+  const hcEl = $("hardcoded-keys-list");
+  if ((keys.hardcoded || []).length === 0) {
+    hcEl.innerHTML = `<span class="muted small">No hardcoded keys configured.</span>`;
+  } else {
+    hcEl.innerHTML = keys.hardcoded.map((k, idx) => `
+      <div class="list-row">
+        <div>
+          <div>
+            <strong>${escapeHtml(k.label || `Key #${idx + 1}`)}</strong>
+            <span class="pill ${k.isEnv ? "pill-success" : "pill-muted"}">${k.isEnv ? ".env Primary" : "Hardcoded"}</span>
+          </div>
+          <div class="muted small"><code>${escapeHtml(k.maskedKey)}</code>${k.addedAt ? ` • Added ${escapeHtml(new Date(k.addedAt).toLocaleString())}` : ""}</div>
+        </div>
+        <button type="button" class="btn btn-xs btn-danger" data-remove-hardcoded="${escapeHtml(k.id)}">Remove</button>
+      </div>
+    `).join("");
+
+    hcEl.querySelectorAll("[data-remove-hardcoded]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api("/api/keys/hardcoded/remove", {
+            method: "POST",
+            body: JSON.stringify({ id: btn.dataset.removeHardcoded }),
+          });
+          showToast("Hardcoded key removed.", "success");
+          await loadState();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+  }
+
+  const dnEl = $("donated-keys-list");
+  if ((keys.donated || []).length === 0) {
+    dnEl.innerHTML = `<span class="muted small">No donated keys stored.</span>`;
+  } else {
+    dnEl.innerHTML = keys.donated.map((k) => `
+      <div class="list-row">
+        <div>
+          <div>
+            <strong>${escapeHtml(k.username || k.userId)}</strong>
+            <span class="pill pill-muted">ID: ${escapeHtml(k.userId)}</span>
+          </div>
+          <div class="muted small"><code>${escapeHtml(k.maskedKey)}</code>${k.addedAt ? ` • Added ${escapeHtml(new Date(k.addedAt).toLocaleString())}` : ""}</div>
+        </div>
+        <button type="button" class="btn btn-xs btn-danger" data-remove-donated="${escapeHtml(k.userId)}">Remove</button>
+      </div>
+    `).join("");
+
+    dnEl.querySelectorAll("[data-remove-donated]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api("/api/keys/donated/remove", {
+            method: "POST",
+            body: JSON.stringify({ userId: btn.dataset.removeDonated }),
+          });
+          showToast("Donated key removed.", "success");
+          await loadState();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+  }
+}
+
+async function fetchGoogleModelsFromServer({ silent = false } = {}) {
+  const btn = $("fetch-google-models-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/models/google/fetch", { method: "POST", body: JSON.stringify({}) });
+    if (state.app) {
+      state.app.googleModels = res.googleModels;
+      renderModels();
+    }
+    if (!silent) {
+      const count = res.googleModels?.models?.length || 0;
+      showToast(`Fetched ${count} model(s) from Google.`, "success");
+    }
+  } catch (err) {
+    if (err.data?.googleModels && state.app) {
+      state.app.googleModels = err.data.googleModels;
+      renderModels();
+    }
+    if (!silent) showToast(err.message, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function postModelAction(endpoint, payload) {
@@ -576,6 +890,7 @@ function renderAll() {
   renderSections();
   renderThinking();
   renderModels();
+  renderKeys();
   renderLogging();
   renderSchedule();
   renderRawJson();
@@ -584,6 +899,14 @@ function renderAll() {
 async function loadState() {
   state.app = await api("/api/state");
   renderAll();
+  if (
+    !state.autoFetchedGoogle &&
+    (state.app.googleModels?.models?.length || 0) === 0 &&
+    !state.app.googleModels?.error
+  ) {
+    state.autoFetchedGoogle = true;
+    fetchGoogleModelsFromServer({ silent: true });
+  }
 }
 
 function wireEvents() {
@@ -715,15 +1038,9 @@ function wireEvents() {
   };
 
   // Models & Compare
+  document.addEventListener("click", () => closeAllAddDropdowns());
+  $("fetch-google-models-btn").onclick = () => fetchGoogleModelsFromServer({ silent: false });
   $("compare-enabled").onchange = () => updateCompare({ enabled: $("compare-enabled").checked });
-  $("compare-add-form").onsubmit = async (e) => {
-    e.preventDefault();
-    const val = $("compare-model-input").value.trim();
-    if (!val) return;
-    const current = state.app.config.model_compare?.models || [];
-    $("compare-model-input").value = "";
-    await updateCompare({ models: [...current, val] });
-  };
   $("create-category-form").onsubmit = async (e) => {
     e.preventDefault();
     const name = $("new-category-name").value.trim();
@@ -737,6 +1054,47 @@ function wireEvents() {
     if (!name) return;
     $("new-series-name").value = "";
     await postModelAction("/api/models/series", { action: "create", series: name });
+  };
+
+  // API Keys
+  $("hardcoded-key-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const key = $("hardcoded-key-value").value.trim();
+    const label = $("hardcoded-key-label").value.trim();
+    if (!key) return;
+    try {
+      await api("/api/keys/hardcoded", {
+        method: "POST",
+        body: JSON.stringify({ key, label }),
+      });
+      $("hardcoded-key-value").value = "";
+      $("hardcoded-key-label").value = "";
+      showToast("Hardcoded key added.", "success");
+      await loadState();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  $("donated-key-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const key = $("donated-key-value").value.trim();
+    const username = $("donated-key-username").value.trim();
+    const userId = $("donated-key-userid").value.trim();
+    if (!key) return;
+    try {
+      await api("/api/keys/donated", {
+        method: "POST",
+        body: JSON.stringify({ key, username, userId }),
+      });
+      $("donated-key-value").value = "";
+      $("donated-key-username").value = "";
+      $("donated-key-userid").value = "";
+      showToast("Donated key saved.", "success");
+      await loadState();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   };
 
   // Logging

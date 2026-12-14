@@ -40,7 +40,7 @@ import { cacheAttachments } from "./media/attachments.js";
 import { getSavedImagesList, getSavedImage, downloadImageToLib, searchGoogleImage } from "./media/images.js";
 import { generateImage, generateVideo, generateReply, generateComparisonReply, generatePromptReply, resolveShowThinkingMode, maybeUpdateTempMemory } from "./ai/router.js";
 import { setLatestFeedback, updateFeedbackScoreFromMessage, clearFeedback } from "./core/feedback.js";
-import { addKey, removeKey } from "./core/keys.js";
+import { addKey, removeKey, getHardcodedApiKeys } from "./core/keys.js";
 import { isChannelDisabled } from "./core/channel_control.js";
 import { startWebServer, getWebDashboardUrl } from "./web/server.js";
 import { getAuthCapabilities } from "./web/auth.js";
@@ -48,7 +48,9 @@ import { startAllScheduledTasks, scheduleDailyTask, scheduleRandomTask } from ".
 
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 if (!DISCORD_TOKEN) throw new Error("Missing DISCORD_TOKEN in .env");
-if (!process.env.GEMINI_API_KEY) throw new Error("Missing GEMINI_API_KEY in .env");
+if (getHardcodedApiKeys().length === 0) {
+  logger.warn("[Startup] No primary GEMINI_API_KEY configured. Add a key in the Admin Web Dashboard.");
+}
 
 // ── Lib Directory Setup ─────────────────────────────────────────────────────
 const LIB_IMG = path.resolve("lib/img");

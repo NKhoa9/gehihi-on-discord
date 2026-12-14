@@ -677,3 +677,84 @@ textarea:focus {
     grid-template-columns: 1fr;
   }
 }
+
+/* Add Dropdown Picker */
+.add-dropdown {
+  position: relative;
+  display: inline-block;
+}
+
+.add-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  z-index: 40;
+  width: min(340px, 82vw);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
+  padding: 0.55rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.add-dropdown-search {
+  width: 100%;
+  padding: 0.42rem 0.65rem;
+  font-size: 0.85rem;
+}
+
+.add-dropdown-options {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.add-dropdown-group {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 0.35rem 0.4rem 0.15rem;
+}
+
+.add-dropdown-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  border-radius: 6px;
+  padding: 0.4rem 0.55rem;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  font-size: 0.84rem;
+}
+
+.add-dropdown-item:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.add-dropdown-item .item-title {
+  font-family: var(--mono);
+  font-size: 0.83rem;
+}
+
+.add-dropdown-item .item-sub {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.add-dropdown-empty {
+  padding: 0.5rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}

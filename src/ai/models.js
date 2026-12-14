@@ -1,7 +1,9 @@
 import fs from "fs";
 import path from "path";
+import { GoogleGenAI } from "@google/genai";
 import { logger } from "../utils/logger.js";
 import { loadConfig, saveConfig } from "../utils/config.js";
+import { getHardcodedApiKeys, getDonatedApiKeys } from "../core/keys.js";
 
 const MODELS_FILE = path.resolve("settings/models.json");
 
@@ -368,4 +370,79 @@ export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModel
       }
       return resolveModelList(modelsCfg.default || [], registry);
   }
+}
+
+let googleModelsCache = {
+  models: [],
+  fetchedAt: null,
+  error: null,
+};
+
+export function getCachedGoogleModels() {
+  return {
+    models: [...googleModelsCache.models],
+    fetchedAt: googleModelsCache.fetchedAt,
+    error: googleModelsCache.error,
+  };
+}
+
+/**
+ * Fetches available models from the Google Gemini API using configured keys.
+ * Caches results in memory for fast UI access.
+ */
+export async function fetchGoogleModels({ force = false } = {}) {
+  if (!force && googleModelsCache.models.length > 0) {
+    return getCachedGoogleModels();
+  }
+
+  const keys = [...new Set([...getHardcodedApiKeys(), ...getDonatedApiKeys()].filter(Boolean))];
+  if (keys.length === 0) {
+    googleModelsCache = {
+      models: googleModelsCache.models,
+      fetchedAt: googleModelsCache.fetchedAt,
+      error: "No Gemini API key configured. Add a key in the API Keys tab first.",
+    };
+    return getCachedGoogleModels();
+  }
+
+  let lastError = "Failed to fetch models from Google.";
+  for (const apiKey of keys) {
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const pager = await ai.models.list({ config: { pageSize: 100 } });
+      const fetched = [];
+      for await (const m of pager) {
+        const rawName = m.name || "";
+        const id = rawName.replace(/^models\//, "").trim();
+        if (!id) continue;
+        fetched.push({
+          id,
+          name: rawName,
+          displayName: m.displayName || id,
+          description: m.description || "",
+          supportedActions: Array.isArray(m.supportedActions) ? m.supportedActions : [],
+          inputTokenLimit: m.inputTokenLimit ?? null,
+          outputTokenLimit: m.outputTokenLimit ?? null,
+        });
+      }
+      fetched.sort((a, b) => a.id.localeCompare(b.id));
+      googleModelsCache = {
+        models: fetched,
+        fetchedAt: new Date().toISOString(),
+        error: null,
+      };
+      logger.log(`[Models] Fetched ${fetched.length} model(s) from Google API.`);
+      return getCachedGoogleModels();
+    } catch (err) {
+      lastError = err?.message || String(err);
+      logger.warn("[Models] Google models fetch failed on key:", lastError);
+    }
+  }
+
+  googleModelsCache = {
+    models: googleModelsCache.models,
+    fetchedAt: googleModelsCache.fetchedAt,
+    error: lastError,
+  };
+  return getCachedGoogleModels();
 }
