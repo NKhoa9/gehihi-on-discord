@@ -53,6 +53,18 @@ import {
   getMaskedKeysSummary,
 } from "../core/keys.js";
 import {
+  getRoutingGroups,
+  createOrUpdateRoutingGroup,
+  deleteRoutingGroup,
+  addModelToRoutingGroup,
+  removeModelFromRoutingGroup,
+  getChannelSetting,
+  setChannelSetting,
+  resetChannelSetting,
+  resolveRoutingGroupModels,
+} from "../core/routing.js";
+import { getRateLimitSnapshot, probeModelsAvailability } from "../ai/rate_limits.js";
+import {
   initWebAuth,
   getAuthenticatedUser,
   verifyPasswordLogin,
@@ -142,7 +154,7 @@ function getDiscordContext(client) {
 
 function tailLogLines({ lines = 100, level = "all", category = "all" } = {}) {
   const logCfg = loadLoggingConfig();
-  const logFile = logCfg.log_file || "bot.log";
+  const logFile = logCfg.log_file || "data/bot.log";
   if (!fs.existsSync(logFile)) {
     return { logFile, totalMatched: 0, lines: [] };
   }
@@ -191,6 +203,11 @@ function buildStatePayload(client, port, getAIPaused) {
     models: loadModelRegistry(),
     googleModels: getCachedGoogleModels(),
     keys: getMaskedKeysSummary(),
+    routingGroups: getRoutingGroups(cfg),
+    channelSettings: cfg.channel_settings || {},
+    routingRateLimits: getRateLimitSnapshot(
+      [...new Set(Object.keys(getRoutingGroups(cfg)).flatMap(name => resolveRoutingGroupModels(name, cfg, loadModelRegistry())))]
+    ),
     logging: {
       master: isLoggingMasterEnabled(),
       config: loadLoggingConfig(),
@@ -551,6 +568,84 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
           const removed = removeKey(userId);
           if (!removed) return sendJson(res, 404, { error: "Donated key not found." });
           return sendJson(res, 200, { removed: true, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "GET" && pathname === "/api/routing") {
+          const cfg = loadConfig();
+          const registry = loadModelRegistry();
+          const groups = getRoutingGroups(cfg);
+          const ids = [...new Set(Object.keys(groups).flatMap(name => resolveRoutingGroupModels(name, cfg, registry)))];
+          return sendJson(res, 200, {
+            routingGroups: groups,
+            channelSettings: cfg.channel_settings || {},
+            rateLimits: getRateLimitSnapshot(ids),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/routing/group") {
+          const body = await readJsonBody(req);
+          const action = String(body.action || "create");
+          let result;
+          if (action === "create" || action === "update") {
+            result = createOrUpdateRoutingGroup(body.name, {
+              criteria: body.criteria,
+              models: Array.isArray(body.models) ? body.models : [],
+              default_effort: body.default_effort,
+              task_types: Array.isArray(body.task_types) ? body.task_types : [],
+            });
+          } else if (action === "delete") {
+            result = deleteRoutingGroup(body.name);
+          } else if (action === "add") {
+            result = addModelToRoutingGroup(body.name, body.item);
+          } else if (action === "remove") {
+            result = removeModelFromRoutingGroup(body.name, body.item);
+          } else {
+            return sendJson(res, 400, { error: "Unknown routing action." });
+          }
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          const cfg = loadConfig();
+          const registry = loadModelRegistry();
+          const groups = getRoutingGroups(cfg);
+          const ids = [...new Set(Object.keys(groups).flatMap(name => resolveRoutingGroupModels(name, cfg, registry)))];
+          return sendJson(res, 200, { ...result, routingGroups: groups, rateLimits: getRateLimitSnapshot(ids) });
+        }
+
+        if (req.method === "POST" && pathname === "/api/routing/channel") {
+          const body = await readJsonBody(req);
+          const channelId = String(body.channelId || "").trim();
+          if (!channelId) return sendJson(res, 400, { error: "Channel ID is required." });
+          if (body.action === "reset") {
+            const result = resetChannelSetting(channelId);
+            return sendJson(res, 200, { ...result, channelSettings: loadConfig().channel_settings || {} });
+          }
+          const result = setChannelSetting(channelId, {
+            mode: body.mode,
+            target: body.target,
+            thinking_effort: body.thinking_effort,
+          });
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, { ...result, channelSettings: loadConfig().channel_settings || {} });
+        }
+
+        if (req.method === "POST" && pathname === "/api/routing/probe") {
+          const body = await readJsonBody(req);
+          const cfg = loadConfig();
+          const registry = loadModelRegistry();
+          const groups = getRoutingGroups(cfg);
+          let models = [];
+          if (body.group) {
+            models = resolveRoutingGroupModels(body.group, cfg, registry);
+          } else {
+            for (const name of Object.keys(groups)) {
+              models.push(...resolveRoutingGroupModels(name, cfg, registry));
+            }
+          }
+          models = [...new Set(models)].filter(Boolean);
+          const result = await probeModelsAvailability(models, { maxModels: Number(body.maxModels) || 8 });
+          return sendJson(res, 200, {
+            ...result,
+            rateLimits: getRateLimitSnapshot(models),
+          });
         }
 
         if (req.method === "PUT" && pathname === "/api/logging") {

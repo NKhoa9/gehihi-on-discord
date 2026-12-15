@@ -17,6 +17,8 @@ export const USER_CONFIG_KEYS = new Set([
   "feedback_system",
   "disabled_channels",
   "scheduled_tasks",
+  "channel_settings",
+  "routing_groups",
 ]);
 
 function readJsonFile(filePath, label) {

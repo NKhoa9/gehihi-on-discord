@@ -225,6 +225,24 @@
 
       <!-- Tab: API Keys -->
       <section id="tab-keys" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🧭 Advanced Routing Groups</h2>
+              <p class="muted small">Routing groups classify messages and assign models + thinking effort. Use <code>/routing</code> commands or manage here.</p>
+            </div>
+            <div class="btn-group">
+              <button id="routing-probe-btn" type="button" class="btn btn-sm btn-secondary">🔍 Check Rate Limits</button>
+            </div>
+          </div>
+          <div id="routing-groups-list" class="stack"></div>
+          <form id="create-routing-group-form" class="form-grid">
+            <label class="field"><span>Group Name</span><input id="routing-group-name" type="text" placeholder="e.g. creative" /></label>
+            <label class="field full-span"><span>Criteria</span><input id="routing-group-criteria" type="text" placeholder="When Gemini should choose this group" /></label>
+            <div class="form-actions full-span"><button type="submit" class="btn btn-secondary">Create Routing Group</button></div>
+          </form>
+        </div>
+
         <div class="two-col">
           <div class="card">
             <div class="card-header">
@@ -342,7 +360,7 @@
           <div class="card-header">
             <div>
               <h3>📜 Log Viewer</h3>
-              <p class="muted small" id="log-file-meta">bot.log</p>
+              <p class="muted small" id="log-file-meta">data/bot.log</p>
             </div>
             <div class="inline-form compact">
               <select id="log-filter-level">

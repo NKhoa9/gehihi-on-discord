@@ -42,6 +42,19 @@ import { generateImage, generateVideo, generateReply, generateComparisonReply, g
 import { setLatestFeedback, updateFeedbackScoreFromMessage, clearFeedback } from "./core/feedback.js";
 import { addKey, removeKey, getHardcodedApiKeys } from "./core/keys.js";
 import { isChannelDisabled } from "./core/channel_control.js";
+import { loadModelRegistry, resolveModelList } from "./ai/models.js";
+import { getRateLimitSnapshot, probeModelsAvailability } from "./ai/rate_limits.js";
+import {
+  getChannelSetting,
+  setChannelSetting,
+  resetChannelSetting,
+  getRoutingGroups,
+  createOrUpdateRoutingGroup,
+  deleteRoutingGroup,
+  addModelToRoutingGroup,
+  removeModelFromRoutingGroup,
+  resolveRoutingGroupModels,
+} from "./core/routing.js";
 import { startWebServer, getWebDashboardUrl } from "./web/server.js";
 import { getAuthCapabilities } from "./web/auth.js";
 import { startAllScheduledTasks, scheduleDailyTask, scheduleRandomTask } from "./core/scheduler.js";
@@ -98,6 +111,61 @@ const commands = [
   new SlashCommandBuilder()
     .setName("ping")
     .setDescription("Check if the bot is alive"),
+  new SlashCommandBuilder()
+    .setName("echo")
+    .setDescription("Echo text back safely without mentions")
+    .addStringOption(option =>
+      option.setName("text")
+        .setDescription("Text to echo")
+        .setRequired(true)
+        .setMaxLength(2000)),
+  new SlashCommandBuilder()
+    .setName("channel_setting")
+    .setDescription("Change model/routing settings for this channel")
+    .addSubcommand(sub =>
+      sub.setName("set")
+        .setDescription("Set this channel's routing and thinking effort")
+        .addStringOption(option => option.setName("mode").setDescription("Routing mode").setRequired(true).addChoices(
+          { name: "default (use global config)", value: "default" },
+          { name: "auto (AI chooses group/task/effort)", value: "auto" },
+          { name: "model (pin a model or series)", value: "model" },
+          { name: "group (use a routing group)", value: "group" }
+        ))
+        .addStringOption(option => option.setName("target").setDescription("Model ID/series or routing group").setRequired(false))
+        .addStringOption(option => option.setName("thinking_effort").setDescription("Thinking effort override").setRequired(false).addChoices(
+          { name: "auto", value: "auto" },
+          { name: "low", value: "low" },
+          { name: "medium", value: "medium" },
+          { name: "high", value: "high" },
+          { name: "default/global", value: "default" }
+        )))
+    .addSubcommand(sub => sub.setName("check").setDescription("Check this channel's routing settings"))
+    .addSubcommand(sub => sub.setName("reset").setDescription("Reset this channel to global routing settings")),
+  new SlashCommandBuilder()
+    .setName("routing")
+    .setDescription("Manage and check advanced model routing groups")
+    .addSubcommand(sub => sub.setName("check").setDescription("Check routing groups and rate-limit status")
+      .addStringOption(option => option.setName("group").setDescription("Optional routing group name").setRequired(false))
+      .addBooleanOption(option => option.setName("probe").setDescription("Run low-cost countTokens availability probe").setRequired(false)))
+    .addSubcommand(sub => sub.setName("create").setDescription("Create or update a routing group")
+      .addStringOption(option => option.setName("name").setDescription("Group name").setRequired(true))
+      .addStringOption(option => option.setName("criteria").setDescription("When Gemini should choose this group").setRequired(true))
+      .addStringOption(option => option.setName("models").setDescription("Comma-separated task categories, series, or model IDs").setRequired(false))
+      .addStringOption(option => option.setName("effort").setDescription("Default effort").setRequired(false).addChoices({ name: "low", value: "low" }, { name: "medium", value: "medium" }, { name: "high", value: "high" }))
+      .addStringOption(option => option.setName("task_types").setDescription("Comma-separated NORMAL, SEARCH, THINKING").setRequired(false)))
+    .addSubcommand(sub => sub.setName("add").setDescription("Add a model/series/category to a routing group")
+      .addStringOption(option => option.setName("group").setDescription("Routing group name").setRequired(true))
+      .addStringOption(option => option.setName("item").setDescription("Model ID, series name, or task category").setRequired(true)))
+    .addSubcommand(sub => sub.setName("remove").setDescription("Remove a model/series/category from a routing group")
+      .addStringOption(option => option.setName("group").setDescription("Routing group name").setRequired(true))
+      .addStringOption(option => option.setName("item").setDescription("Model ID, series name, or task category").setRequired(true)))
+    .addSubcommand(sub => sub.setName("delete").setDescription("Delete a routing group")
+      .addStringOption(option => option.setName("group").setDescription("Routing group name").setRequired(true))),
+  new SlashCommandBuilder()
+    .setName("routing_check")
+    .setDescription("Check routing groups and model rate-limit status")
+    .addStringOption(option => option.setName("group").setDescription("Optional routing group name").setRequired(false))
+    .addBooleanOption(option => option.setName("probe").setDescription("Run low-cost countTokens availability probe").setRequired(false)),
   new SlashCommandBuilder()
     .setName("chat")
     .setDescription("Chat with the bot (works even in servers where the bot isn't present)")
@@ -524,7 +592,21 @@ async function processAndSendAIResponse({
   allowFeedbackReactions = true,
   components = null,
   displayPrefix = "",
+  onThinkingStart = null,
+  onThinkingComplete = null,
+  onThinkingFailed = null,
 }) {
+  let thinkingStatusActive = false;
+
+  async function finishThinkingStatus(payload) {
+    if (thinkingStatusActive && onThinkingComplete) {
+      thinkingStatusActive = false;
+      await onThinkingComplete(payload);
+      return null;
+    }
+    return await sendFirst(payload);
+  }
+
   // ── Model Comparison Mode ───────────────────────────────────────────
   if (cfg.model_compare?.enabled && cfg.model_compare?.models?.length > 0) {
     logger.log(`[Compare] Comparison mode active — querying ${cfg.model_compare.models.length} models`);
@@ -574,13 +656,26 @@ async function processAndSendAIResponse({
     channelId,
     userText,
     guildId,
-    guild
+    guild,
+    {
+      onThinkingStart: async (info) => {
+        thinkingStatusActive = true;
+        if (onThinkingStart) await onThinkingStart(info);
+      },
+    }
   );
 
   const replyText = typeof replyResult === "object" ? replyResult.text : replyResult;
   const modelThoughts = typeof replyResult === "object" ? (replyResult.thoughts || "").trim() : "";
   const modelUsed = typeof replyResult === "object" ? replyResult.model : null;
   const thinkingEffort = typeof replyResult === "object" ? replyResult.thinkingEffort : null;
+
+  if (typeof replyResult === "object" && replyResult.failed) {
+    thinkingStatusActive = false;
+    if (onThinkingFailed) await onThinkingFailed(replyResult);
+    return;
+  }
+
   const modelFooter = modelUsed && modelUsed !== "none"
     ? (thinkingEffort ? `${modelUsed} (${thinkingEffort})` : modelUsed)
     : null;
@@ -778,7 +873,7 @@ async function processAndSendAIResponse({
             embed.setFooter({ text: ` ${modelFooter}` });
           }
           const prefixOpt = displayPrefix ? { content: displayPrefix.trim() } : {};
-          sentMsg = await sendFirst({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: thinkingEmbed ? [thinkingEmbed, embed] : [embed] });
+          sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: thinkingEmbed ? [thinkingEmbed, embed] : [embed] });
           isParsedJson = true;
         }
       }
@@ -804,7 +899,7 @@ async function processAndSendAIResponse({
         const embed = new EmbedBuilder().setColor(0x4285F4).setDescription(finalReply);
         if (hasModelFootnote) embed.setFooter({ text: ` ${modelFooter}` });
         const prefixOpt = displayPrefix ? { content: displayPrefix.trim() } : {};
-        sentMsg = await sendFirst({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: [embed] });
+        sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: [embed] });
       }
     }
   } else {
@@ -818,9 +913,9 @@ async function processAndSendAIResponse({
     }
     if (!finalReply && attachments.length > 0) {
       if (hasModelFootnote) {
-        sentMsg = await sendFirst({ ...replyOpts, ...compOpts, content: `-#  ${modelFooter}` });
+        sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, content: `-#  ${modelFooter}` });
       } else {
-        sentMsg = await sendFirst({ ...replyOpts, ...compOpts });
+        sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts });
       }
     } else if (finalReply.length > 2000) {
       const chunks = smartSplit(finalReply, 2000);
@@ -833,7 +928,7 @@ async function processAndSendAIResponse({
         if (!sentMsg) sentMsg = m;
       }
     } else {
-      sentMsg = await sendFirst({ ...replyOpts, ...compOpts, content: finalReply });
+      sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, content: finalReply });
     }
   }
 
@@ -930,6 +1025,7 @@ client.on("messageCreate", async (message) => {
       }
     }
 
+    let thinkingStatusMessage = null;
     await processAndSendAIResponse({
       channelId: message.channel.id,
       guildId: message.guildId,
@@ -941,6 +1037,23 @@ client.on("messageCreate", async (message) => {
       sendFirst: (payload) => message.reply(payload),
       sendFollowUp: (payload) => message.reply(payload),
       onTyping: () => message.channel.sendTyping(),
+      onThinkingStart: async () => {
+        thinkingStatusMessage = await message.reply({ content: "*Thinking...*", allowedMentions: { parse: [], repliedUser: false } }).catch(() => null);
+      },
+      onThinkingComplete: async (payload) => {
+        if (thinkingStatusMessage?.editable) {
+          await thinkingStatusMessage.edit(payload).catch(() => {});
+        } else {
+          await message.reply(payload).catch(() => {});
+        }
+      },
+      onThinkingFailed: async () => {
+        if (thinkingStatusMessage?.editable) {
+          await thinkingStatusMessage.edit({ content: "*Failed*", components: [] }).catch(() => {});
+        } else {
+          await message.reply({ content: "*Failed*", allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+        }
+      },
       onReact: async (rawEmoji) => {
         const emojiToReact = resolveReactEmoji(rawEmoji, message.guild);
         if (emojiToReact) await message.react(emojiToReact);
@@ -1055,6 +1168,15 @@ async function handleChatInteraction(interaction, { userText, attachment = null,
       cfg,
       sendFirst: (payload) => interaction.editReply(payload),
       sendFollowUp: (payload) => interaction.followUp(ephemeral ? { ...payload, flags: MessageFlags.Ephemeral } : payload),
+      onThinkingStart: async () => {
+        await interaction.editReply({ content: "*Thinking...*" }).catch(() => {});
+      },
+      onThinkingComplete: async (payload) => {
+        await interaction.editReply(payload).catch(() => {});
+      },
+      onThinkingFailed: async () => {
+        await interaction.editReply({ content: "*Failed*", components: [] }).catch(() => {});
+      },
       onIgnore: async () => {
         if (ephemeral) {
           await interaction.editReply({ content: "*(No response)*" }).catch(() => {});
@@ -1134,13 +1256,116 @@ client.on("interactionCreate", async (interaction) => {
     return await interaction.reply({ content: `🏓 Pong! \`${latency}ms\` • AI Status: **${pauseStatus}**`, flags: MessageFlags.Ephemeral });
   }
 
+  if (interaction.commandName === "echo") {
+    const text = interaction.options.getString("text", true);
+    return await interaction.reply({ content: text, allowedMentions: { parse: [], repliedUser: false } });
+  }
+
+  if (interaction.commandName === "channel_setting") {
+    const sub = interaction.options.getSubcommand();
+    if (sub === "set") {
+      const mode = interaction.options.getString("mode", true);
+      const target = interaction.options.getString("target")?.trim() || null;
+      const effortRaw = interaction.options.getString("thinking_effort") || null;
+      const thinkingEffort = effortRaw === "default" ? null : effortRaw;
+      if ((mode === "model" || mode === "group") && !target) return await interaction.reply({ content: "A target is required.", flags: MessageFlags.Ephemeral });
+      if (mode === "model" && resolveModelList([target], loadModelRegistry()).length === 0) return await interaction.reply({ content: "Unknown model or series: " + target, flags: MessageFlags.Ephemeral });
+      const result = setChannelSetting(interaction.channelId, { mode, target, thinking_effort: thinkingEffort });
+      if (!result.success) return await interaction.reply({ content: result.error, flags: MessageFlags.Ephemeral });
+      return await interaction.reply({ content: "Channel routing updated for <#" + interaction.channelId + ">.", flags: MessageFlags.Ephemeral });
+    }
+    if (sub === "check") {
+      const setting = getChannelSetting(interaction.channelId);
+      const detail = setting.mode === "default" ? "Global routing and thinking effort" : setting.mode === "auto" ? "Auto routing; effort: " + (setting.thinking_effort || "auto") : (setting.mode === "model" ? "Pinned model/series: " : "Routing group: ") + (setting.target || "none") + "; effort: " + (setting.thinking_effort || "global/auto");
+      return await interaction.reply({ content: "Channel settings for <#" + interaction.channelId + ">:\n" + detail, flags: MessageFlags.Ephemeral });
+    }
+    if (sub === "reset") {
+      resetChannelSetting(interaction.channelId);
+      return await interaction.reply({ content: "Channel routing reset to global settings.", flags: MessageFlags.Ephemeral });
+    }
+  }
+
+  if (interaction.commandName === "routing_check" || interaction.commandName === "routing") {
+    const sub = interaction.commandName === "routing" ? interaction.options.getSubcommand() : "check";
+    if (sub === "check") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const cfg = loadConfig();
+      const registry = loadModelRegistry();
+      const groups = getRoutingGroups(cfg);
+      const targetName = interaction.options.getString("group");
+      const probe = interaction.options.getBoolean("probe") ?? false;
+      let modelIds = targetName ? resolveRoutingGroupModels(targetName, cfg, registry) : [];
+      if (!targetName) for (const name of Object.keys(groups)) modelIds.push(...resolveRoutingGroupModels(name, cfg, registry));
+      modelIds = [...new Set(modelIds)].filter(Boolean);
+      let snapshot = getRateLimitSnapshot(modelIds);
+      let probeText = "No availability probe requested.";
+      if (probe) {
+        const result = await probeModelsAvailability(modelIds, { maxModels: 8 });
+        if (!result.probed) probeText = result.reason;
+        else {
+          const ok = result.results.filter(r => r.ok).length;
+          const limited = result.results.filter(r => r.rateLimited).length;
+          probeText = "Probed " + result.results.length + " model(s): " + ok + " OK, " + limited + " rate-limited.";
+          snapshot = getRateLimitSnapshot(modelIds);
+        }
+      }
+      const fields = [];
+      const groupNames = targetName ? [targetName] : Object.keys(groups);
+      for (const name of groupNames) {
+        const group = groups[name];
+        if (!group) continue;
+        const models = resolveRoutingGroupModels(name, cfg, registry);
+        fields.push({ name: "Routing: " + name, value: (group.criteria || "No criteria") + "\nEffort: " + (group.default_effort || "auto") + " • Models: " + (models.length > 0 ? models.map(m => "`" + m + "`").join(", ") : "*(none)*"), inline: false });
+      }
+      const limitedLines = snapshot.filter(s => s.limited).map(s => "• `" + s.model + "` — retry <t:" + Math.floor(s.retryAt / 1000) + ":R>");
+      fields.push({ name: "Rate Limits", value: limitedLines.length > 0 ? limitedLines.join("\n") : "No currently recorded rate-limit cooldowns.", inline: false });
+      fields.push({ name: "Availability", value: probeText, inline: false });
+      const embed = new EmbedBuilder().setColor(0x5865F2).setTitle("Advanced Routing Status").addFields(fields.slice(0, 25));
+      return await interaction.editReply({ embeds: [embed] });
+    }
+    if (sub !== "check") {
+      const admins = (process.env.ADMINS || "").split(",").map(id => id.trim()).filter(Boolean);
+      if (admins.length === 0) return await interaction.reply({ content: "No admins are configured.", flags: MessageFlags.Ephemeral });
+      if (!admins.includes(interaction.user.id)) return await interaction.reply({ content: "You are not on the bot's admin whitelist.", flags: MessageFlags.Ephemeral });
+      if (sub === "create") {
+        const name = interaction.options.getString("name", true);
+        const criteria = interaction.options.getString("criteria", true);
+        const modelsRaw = interaction.options.getString("models") || "";
+        const effort = interaction.options.getString("effort") || null;
+        const taskTypesRaw = interaction.options.getString("task_types") || "";
+        const result = createOrUpdateRoutingGroup(name, { criteria, models: modelsRaw.split(",").map(v => v.trim()).filter(Boolean), default_effort: effort, task_types: taskTypesRaw.split(",").map(v => v.trim().toUpperCase()).filter(Boolean) });
+        if (!result.success) return await interaction.reply({ content: result.error, flags: MessageFlags.Ephemeral });
+        return await interaction.reply({ content: "Routing group " + result.name + " saved.", flags: MessageFlags.Ephemeral });
+      }
+      if (sub === "add") {
+        const group = interaction.options.getString("group", true);
+        const item = interaction.options.getString("item", true);
+        const result = addModelToRoutingGroup(group, item);
+        if (!result.success) return await interaction.reply({ content: result.error, flags: MessageFlags.Ephemeral });
+        return await interaction.reply({ content: "Added " + item + " to routing group " + result.name + ".", flags: MessageFlags.Ephemeral });
+      }
+      if (sub === "remove") {
+        const group = interaction.options.getString("group", true);
+        const item = interaction.options.getString("item", true);
+        const result = removeModelFromRoutingGroup(group, item);
+        if (!result.success) return await interaction.reply({ content: result.error, flags: MessageFlags.Ephemeral });
+        return await interaction.reply({ content: "Removed " + item + " from routing group " + result.name + ".", flags: MessageFlags.Ephemeral });
+      }
+      if (sub === "delete") {
+        const group = interaction.options.getString("group", true);
+        const result = deleteRoutingGroup(group);
+        if (!result.success) return await interaction.reply({ content: result.error, flags: MessageFlags.Ephemeral });
+        return await interaction.reply({ content: "Deleted routing group " + result.name + ".", flags: MessageFlags.Ephemeral });
+      }
+    }
+  }
+
   if (interaction.commandName === "chat") {
     const userText = interaction.options.getString("message", true).trim() || "hey";
     const attachment = interaction.options.getAttachment("attachment");
     const ephemeral = interaction.options.getBoolean("ephemeral") ?? false;
     return await handleChatInteraction(interaction, { userText, attachment, ephemeral });
   }
-
   if (interaction.commandName === "memories") {
     const scope = interaction.options.getString("scope") || "all";
     const includeUniversal = scope === "all" || scope === "permanent" || scope === "universal";

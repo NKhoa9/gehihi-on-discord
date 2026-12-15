@@ -1,9 +1,10 @@
 import fs from "fs";
+import path from "path";
 import { logger } from "../utils/logger.js";
 import { loadConfig } from "../utils/config.js";
 import { isChannelDisabled } from "./channel_control.js";
 
-const MEMORIES_FILE = "memories.json";
+const MEMORIES_FILE = path.resolve("data/memories.json");
 const UNIVERSAL_KEY = "_universal";
 
 const DEFAULT_TEMP_TTL_MINUTES = 240; // 4 hours
@@ -29,16 +30,17 @@ function loadMemories() {
       return JSON.parse(fs.readFileSync(MEMORIES_FILE, "utf-8"));
     }
   } catch (err) {
-    logger.warn("Failed to load memories.json:", err.message);
+    logger.warn("Failed to load data/memories.json:", err.message);
   }
   return {};
 }
 
 function saveMemories(memories) {
   try {
+    fs.mkdirSync(path.dirname(MEMORIES_FILE), { recursive: true });
     fs.writeFileSync(MEMORIES_FILE, JSON.stringify(memories, null, 2), "utf-8");
   } catch (err) {
-    logger.error("Failed to save memories.json:", err.message);
+    logger.error("Failed to save data/memories.json:", err.message);
   }
 }
 

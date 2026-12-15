@@ -10,6 +10,13 @@ import { AIProvider, GeminiProvider, createGeminiProvider } from "./provider.js"
 import { getHardcodedApiKeys, getDonatedApiKeys } from "../core/keys.js";
 import { getTaskModels, resolveModelList, loadModelRegistry } from "./models.js";
 import { buildFeedbackBlock } from "../core/feedback.js";
+import { getChannelSetting, getRoutingGroups, resolveRoutingGroupModels } from "../core/routing.js";
+import {
+  recordModelRequest,
+  recordModelSuccess,
+  recordModelError,
+  partitionModelsByRateLimit,
+} from "./rate_limits.js";
 
 const LIB_GEN_IMG = path.resolve("lib/gen_img");
 const LIB_GEN_VID = path.resolve("lib/gen_vid");
@@ -22,7 +29,10 @@ const LIB_GEN_VID = path.resolve("lib/gen_vid");
  * @param {object} cfg
  * @returns {"low" | "medium" | "high"}
  */
-export function getThinkingEffort(model, cfg) {
+export function getThinkingEffort(model, cfg, effortOverride = null) {
+  if (effortOverride && ["low", "medium", "high"].includes(String(effortOverride).toLowerCase())) {
+    return String(effortOverride).toLowerCase();
+  }
   const te = cfg?.thinking_effort;
   if (!te) return "medium";
   const mode = te.mode || "global";
@@ -49,10 +59,10 @@ export function resolveShowThinkingMode(cfg) {
   return ["off", "spoiler", "visible", "embed"].includes(lower) ? lower : "off";
 }
 
-export function getThinkingConfig(model, cfg) {
+export function getThinkingConfig(model, cfg, effortOverride = null) {
   const m = (model || "").toLowerCase();
   if (!m.startsWith("gemini")) return {};
-  const effort = getThinkingEffort(model, cfg);
+  const effort = getThinkingEffort(model, cfg, effortOverride);
   const includeThoughts = resolveShowThinkingMode(cfg) !== "off";
   if (m.includes("2.5")) {
     const budgetMap = { low: 1024, medium: 4096, high: 16384 };
@@ -73,7 +83,7 @@ export function getThinkingConfig(model, cfg) {
 
 const PROMPT_THINKING_INSTRUCTION = `\n\n--- THINKING WINDOW ---\nBefore answering, briefly think through your response inside <think>...</think> tags. Keep your thinking concise and focused. Write your actual Discord reply after </think>.`;
 
-function prepareModelCall(model, cfg, baseSystemPrompt, taskType, useSearch) {
+function prepareModelCall(model, cfg, baseSystemPrompt, taskType, useSearch, effortOverride = null) {
   const isGemini = (model || "").toLowerCase().startsWith("gemini");
   const usePromptThinking = !isGemini && cfg?.thinking_window !== false;
   const systemInstruction = usePromptThinking
@@ -83,7 +93,7 @@ function prepareModelCall(model, cfg, baseSystemPrompt, taskType, useSearch) {
   const config = {
     systemInstruction,
     temperature: taskType === "NORMAL" ? 1.0 : 0.7,
-    ...getThinkingConfig(model, cfg),
+    ...getThinkingConfig(model, cfg, effortOverride),
   };
   if (useSearch) config.tools = [{ googleSearch: {} }];
   return config;
@@ -220,29 +230,90 @@ export async function generateVideo(prompt) {
 }
 
 export async function classifyPrompt(text) {
-  const prompt = `Classify the following user message into one of these categories:
+  const res = await classifyAndRoutePrompt(text, { cfg: loadConfig(), needGroup: false, needEffort: false });
+  return res.taskType;
+}
+
+/**
+ * Single lightweight Gemini decision call for task classification, routing group selection,
+ * and thinking effort selection — keeps API quota usage minimal.
+ */
+export async function classifyAndRoutePrompt(
+  text,
+  { cfg = loadConfig(), routingGroups = null, needGroup = false, needEffort = false } = {}
+) {
+  const provider = getPrimaryProvider();
+  if (!provider) return { taskType: "NORMAL", groupName: null, effort: null };
+
+  const classifierModels = getTaskModels("CLASSIFIER", cfg);
+  if (!classifierModels || classifierModels.length === 0) {
+    return { taskType: "NORMAL", groupName: null, effort: null };
+  }
+
+  const { healthy, limited } = partitionModelsByRateLimit(classifierModels);
+  const candidates = healthy.length > 0 ? healthy : limited.map(l => l.model);
+
+  const snippet = String(text || "").replace(/\s+/g, " ").trim().substring(0, 350);
+  const groups = routingGroups || getRoutingGroups(cfg);
+  const groupNames = Object.keys(groups);
+
+  let prompt;
+  let maxOutputTokens = 12;
+
+  if ((needGroup && groupNames.length > 0) || needEffort) {
+    maxOutputTokens = 70;
+    const groupLines = groupNames
+      .map(name => `- ${name}: ${groups[name]?.criteria || "General"}`)
+      .join("\n");
+    prompt = `Route this user message using task type, routing group, and thinking effort.
+Tasks: SEARCH (up-to-date news/weather/real-time facts), THINKING (complex coding/math/logic/deep analysis), NORMAL (casual chat/basic Q&A).
+${groupNames.length > 0 ? `Routing groups:\n${groupLines}\n` : ""}Effort: low, medium, high.
+Reply ONLY valid compact JSON: {"task":"SEARCH|THINKING|NORMAL"${groupNames.length > 0 ? `,"group":"<group_name>"` : ""},"effort":"low|medium|high"}
+Message: "${snippet}"`;
+  } else {
+    prompt = `Classify the following user message into one of these categories:
 1: SEARCH (needs up-to-date info, news, weather, real-time facts)
 2: THINKING (complex math, coding, logic puzzles, deep reasoning)
 3: NORMAL (casual chat, general knowledge, basic questions)
 Reply with ONLY the number (1, 2, or 3).
-User message: "${text}"`;
+User message: "${snippet}"`;
+  }
 
-  const provider = getPrimaryProvider();
-  if (!provider) return "NORMAL";
-  const cfg = loadConfig();
-  const classifierModels = getTaskModels("CLASSIFIER", cfg);
-
-  for (const model of classifierModels) {
+  for (const model of candidates) {
     try {
-      const reply = await provider.generateText(model, [{ role: "user", parts: [{ text: prompt }] }], { maxOutputTokens: 10, temperature: 0 });
-      if (reply.includes("1")) return "SEARCH";
-      if (reply.includes("2")) return "THINKING";
-      return "NORMAL";
+      recordModelRequest(model);
+      const reply = await provider.generateText(
+        model,
+        [{ role: "user", parts: [{ text: prompt }] }],
+        { maxOutputTokens, temperature: 0 }
+      );
+      recordModelSuccess(model);
+
+      if (maxOutputTokens > 12) {
+        const jsonMatch = reply.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          try {
+            const parsed = JSON.parse(jsonMatch[0]);
+            const rawTask = String(parsed.task || "").toUpperCase();
+            const taskType = ["SEARCH", "THINKING", "NORMAL"].includes(rawTask) ? rawTask : "NORMAL";
+            const rawGroup = String(parsed.group || "").toLowerCase();
+            const groupName = groups[rawGroup] ? rawGroup : null;
+            const rawEff = String(parsed.effort || "").toLowerCase();
+            const effort = ["low", "medium", "high"].includes(rawEff) ? rawEff : null;
+            return { taskType, groupName, effort };
+          } catch {}
+        }
+      }
+
+      if (reply.includes("1") || /\bSEARCH\b/i.test(reply)) return { taskType: "SEARCH", groupName: null, effort: "medium" };
+      if (reply.includes("2") || /\bTHINKING\b/i.test(reply)) return { taskType: "THINKING", groupName: null, effort: "high" };
+      return { taskType: "NORMAL", groupName: null, effort: "low" };
     } catch (err) {
+      recordModelError(model, err);
       logger.warn(`[Classifier] Failed on ${model}, trying next...`);
     }
   }
-  return "NORMAL";
+  return { taskType: "NORMAL", groupName: null, effort: null };
 }
 
 /**
@@ -288,26 +359,28 @@ function buildHistoryContents(history) {
   return contents;
 }
 
-async function tryKeyPool(keys, poolLabel, modelsToTry, cfg, systemPrompt, contents, taskType, useSearch, reportedIssue) {
+async function tryKeyPool(keys, poolLabel, modelsToTry, cfg, systemPrompt, contents, taskType, useSearch, reportedIssue, effortOverride = null) {
   for (let k = 0; k < keys.length; k++) {
     const tempProvider = getProviderForKey(keys[k]);
     if (!tempProvider) continue;
     for (const model of modelsToTry) {
       try {
-        const keyConfig = prepareModelCall(model, cfg, systemPrompt, taskType, useSearch);
+        recordModelRequest(model);
+        const keyConfig = prepareModelCall(model, cfg, systemPrompt, taskType, useSearch, effortOverride);
         const rawResult = await tempProvider.generateTextWithThoughts(model, contents, keyConfig);
+        recordModelSuccess(model);
         const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
         let finalReplyText = parsedText || "hmm, I got nothing 🤔";
         logger.log(`[Router] ${poolLabel} key #${k + 1} succeeded on ${model} (${taskType})`);
         if (reportedIssue && cfg.show_errors_in_chat !== false) {
           finalReplyText = reportedIssue + finalReplyText;
         }
-        const thinkingEffort = getThinkingEffort(model, cfg);
-        return { text: finalReplyText, thoughts, model, thinkingEffort };
+        const thinkingEffort = getThinkingEffort(model, cfg, effortOverride);
+        return { text: finalReplyText, thoughts, model, thinkingEffort, failed: false };
       } catch (err) {
-        const is429 = err?.message?.includes('"code":429') || err?.message?.includes("RESOURCE_EXHAUSTED") || err?.message?.includes("QUOTA_EXCEEDED") || err?.status === 429;
+        const limitInfo = recordModelError(model, err);
         logger.warn(`[Router] ${poolLabel} key #${k + 1} failed on ${model}: ${err.message}`);
-        if (is429) {
+        if (limitInfo.isRateLimit) {
           break;
         }
       }
@@ -316,7 +389,7 @@ async function tryKeyPool(keys, poolLabel, modelsToTry, cfg, systemPrompt, conte
   return null;
 }
 
-export async function generateReply(channelId, userText, guildId = null, guild = null) {
+export async function generateReply(channelId, userText, guildId = null, guild = null, { onThinkingStart = null } = {}) {
   const history = getHistory(channelId);
   const contents = buildHistoryContents(history);
 
@@ -333,29 +406,37 @@ export async function generateReply(channelId, userText, guildId = null, guild =
 
   let taskType = "NORMAL";
   let cleanedUserText = userText;
+  let forcedGroupName = null;
+  let explicitForced = false;
 
   const registry = loadModelRegistry();
-  const allCategories = { ...(cfg.models || {}), ...registry };
+  const routingGroups = getRoutingGroups(cfg);
+  const channelSetting = getChannelSetting(channelId, cfg);
+  const allCategories = { ...(cfg.models || {}), ...registry, ...routingGroups };
 
   // 1. Check for explicit [CATEGORY: <name>]
   const explicitCatMatch = userText.match(/\[CATEGORY:\s*([a-zA-Z0-9_\-]+)\]/i);
   if (explicitCatMatch) {
     const requestedCat = explicitCatMatch[1].toLowerCase();
     if (allCategories[requestedCat]) {
+      explicitForced = true;
+      if (routingGroups[requestedCat]) forcedGroupName = requestedCat;
       taskType = requestedCat.toUpperCase();
       cleanedUserText = userText.replace(/\[CATEGORY:\s*[a-zA-Z0-9_\-]+\]/gi, "").trim() || userText;
-      logger.debug(`[Classifier] User forced custom category: ${requestedCat}`);
+      logger.debug(`[Classifier] User forced custom category/group: ${requestedCat}`);
     }
   } else if (/\[SEARCH\]/i.test(userText)) {
+    explicitForced = true;
     taskType = "SEARCH";
     cleanedUserText = userText.replace(/\[SEARCH\]/gi, "").trim() || userText;
     logger.debug(`[Classifier] User forced SEARCH mode`);
   } else if (/\[THINKING\]/i.test(userText)) {
+    explicitForced = true;
     taskType = "THINKING";
     cleanedUserText = userText.replace(/\[THINKING\]/gi, "").trim() || userText;
     logger.debug(`[Classifier] User forced THINKING mode`);
   } else {
-    // 2. Check if user specified [<CUSTOM_CATEGORY>]
+    // 2. Check if user specified [<CUSTOM_CATEGORY_OR_GROUP>]
     let customMatch = null;
     for (const catName of Object.keys(allCategories)) {
       if (["default", "search", "thinking", "classifier", "live", "image_gen", "video_gen"].includes(catName)) continue;
@@ -367,12 +448,43 @@ export async function generateReply(channelId, userText, guildId = null, guild =
       }
     }
     if (customMatch) {
+      explicitForced = true;
+      if (routingGroups[customMatch]) forcedGroupName = customMatch;
       taskType = customMatch.toUpperCase();
-      logger.debug(`[Classifier] User forced custom category: ${customMatch}`);
-    } else if (cleanedUserText.length > 10) {
-      taskType = await classifyPrompt(cleanedUserText);
-      logger.debug(`[Classifier] Auto-classified as ${taskType}`);
+      logger.debug(`[Classifier] User forced custom category/group: ${customMatch}`);
     }
+  }
+
+  const isPinnedModel = channelSetting.mode === "model" && Boolean(channelSetting.target);
+  const isPinnedGroup = channelSetting.mode === "group" && Boolean(channelSetting.target);
+  const needsAutoEffort = channelSetting.thinking_effort === "auto" || (channelSetting.mode === "auto" && !channelSetting.thinking_effort);
+  const needsAutoGroup = channelSetting.mode === "auto" || (channelSetting.mode === "default" && Boolean(cfg.routing_groups && Object.keys(cfg.routing_groups).length > 0));
+
+  let autoDecision = { taskType, groupName: null, effort: null };
+  if (!explicitForced && (!isPinnedModel || channelSetting.thinking_effort === "auto")) {
+    if (cleanedUserText.length > 10 || channelSetting.mode === "auto" || channelSetting.thinking_effort === "auto") {
+      autoDecision = await classifyAndRoutePrompt(cleanedUserText, {
+        cfg,
+        routingGroups,
+        needGroup: needsAutoGroup && !isPinnedModel && !isPinnedGroup,
+        needEffort: needsAutoEffort,
+      });
+      if (!isPinnedModel && !isPinnedGroup) {
+        taskType = autoDecision.taskType;
+      }
+      logger.debug(`[Router] Gemini decision: task=${autoDecision.taskType}, group=${autoDecision.groupName}, effort=${autoDecision.effort}`);
+    }
+  }
+
+  let effortOverride = null;
+  if (channelSetting.thinking_effort && channelSetting.thinking_effort !== "auto") {
+    effortOverride = channelSetting.thinking_effort;
+  } else if (needsAutoEffort && autoDecision.effort) {
+    effortOverride = autoDecision.effort;
+  } else if (forcedGroupName && routingGroups[forcedGroupName]?.default_effort) {
+    effortOverride = routingGroups[forcedGroupName].default_effort;
+  } else if (isPinnedGroup && routingGroups[channelSetting.target]?.default_effort) {
+    effortOverride = routingGroups[channelSetting.target].default_effort;
   }
 
   const modelsDefault = getTaskModels("NORMAL", cfg, registry);
@@ -381,18 +493,46 @@ export async function generateReply(channelId, userText, guildId = null, guild =
 
   let modelList = modelsDefault;
   let useSearch = false;
-
   const lowerTask = taskType.toLowerCase();
-  if (taskType === "SEARCH") {
+
+  if (explicitForced) {
+    if (taskType === "SEARCH") {
+      modelList = modelsSearch;
+      useSearch = true;
+    } else if (taskType === "THINKING") {
+      modelList = modelsThinking;
+    } else if (forcedGroupName) {
+      modelList = resolveRoutingGroupModels(forcedGroupName, cfg, registry);
+    } else if (cfg.models?.[lowerTask]) {
+      modelList = resolveModelList(cfg.models[lowerTask], registry);
+    } else if (registry[lowerTask]) {
+      modelList = resolveModelList([lowerTask], registry);
+    }
+  } else if (isPinnedModel) {
+    modelList = resolveModelList([channelSetting.target], registry);
+    if (autoDecision.taskType === "SEARCH" && channelSetting.thinking_effort === "auto") {
+      useSearch = true;
+    }
+  } else if (isPinnedGroup) {
+    modelList = resolveRoutingGroupModels(channelSetting.target, cfg, registry);
+    if (routingGroups[channelSetting.target]?.task_types?.includes("SEARCH")) {
+      useSearch = true;
+    }
+  } else if (needsAutoGroup && autoDecision.groupName && routingGroups[autoDecision.groupName]) {
+    const groupModels = resolveRoutingGroupModels(autoDecision.groupName, cfg, registry);
+    const taskModels = taskType === "SEARCH" ? modelsSearch : (taskType === "THINKING" ? modelsThinking : modelsDefault);
+    if (taskType === "SEARCH" || routingGroups[autoDecision.groupName]?.task_types?.includes("SEARCH")) {
+      useSearch = true;
+    }
+    modelList = [...new Set([...groupModels, ...taskModels])];
+  } else if (taskType === "SEARCH") {
     modelList = modelsSearch;
     useSearch = true;
   } else if (taskType === "THINKING") {
     modelList = modelsThinking;
   } else if (cfg.models?.[lowerTask]) {
-    // Custom task category from config.models
     modelList = resolveModelList(cfg.models[lowerTask], registry);
   } else if (registry[lowerTask]) {
-    // Custom series directly from models.json registry
     modelList = resolveModelList([lowerTask], registry);
   }
 
@@ -400,8 +540,31 @@ export async function generateReply(channelId, userText, guildId = null, guild =
     modelList = modelsDefault;
   }
 
+  // Partition models by live rate-limit state to avoid wasting calls on cooling-down models
+  const { healthy: healthyModels, limited: limitedModels } = partitionModelsByRateLimit(modelList);
+  const orderedModels = healthyModels.length > 0
+    ? [...healthyModels, ...limitedModels.map(l => l.model)]
+    : limitedModels.map(l => l.model);
+
+  const rateLimitNotes = [];
+  if (limitedModels.length > 0 && healthyModels.length > 0) {
+    const skipped = limitedModels.map(l => `\`${l.model}\` (retry <t:${Math.floor(l.retryAt / 1000)}:R>)`).join(", ");
+    rateLimitNotes.push(`⚠️ Rate limit cooldown active on ${skipped}; routed to \`${healthyModels[0]}\`.`);
+    logger.info(`[Router] Skipping rate-limited model(s): ${limitedModels.map(l => l.model).join(", ")} -> using ${healthyModels[0]}`);
+  } else if (limitedModels.length > 0 && healthyModels.length === 0) {
+    const firstRetry = Math.min(...limitedModels.map(l => l.retryAt));
+    rateLimitNotes.push(`⚠️ All prioritized models are currently in rate-limit cooldown (next retry <t:${Math.floor(firstRetry / 1000)}:R>).`);
+  }
+
+  // Trigger "*Thinking..." indicator when task is [THINKING] and/or high thinking effort
+  const firstModel = orderedModels[0] || "";
+  const effectiveFirstEffort = getThinkingEffort(firstModel, cfg, effortOverride);
+  if ((taskType === "THINKING" || effectiveFirstEffort === "high") && typeof onThinkingStart === "function") {
+    await onThinkingStart({ taskType, effort: effectiveFirstEffort, models: orderedModels });
+  }
+
   let reportedIssue = "";
-  const retryDelays = [5000, 15000];
+  const retryDelays = [4000, 10000];
 
   // Log Raw AI Input before querying models
   logger.rawAI("input", "Raw AI Input", formatContentsForLog(contents));
@@ -410,26 +573,39 @@ export async function generateReply(channelId, userText, guildId = null, guild =
   const hardcodedKeys = getHardcodedApiKeys();
   const primaryProvider = hardcodedKeys.length > 0 ? getProviderForKey(hardcodedKeys[0]) : null;
   const extraHardcodedKeys = hardcodedKeys.slice(1);
+  const hitRateLimitModels = [];
 
   if (primaryProvider) {
-    for (const model of modelList) {
-      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    for (let mIdx = 0; mIdx < orderedModels.length; mIdx++) {
+      const model = orderedModels[mIdx];
+      const hasMoreCandidates = mIdx < orderedModels.length - 1 || extraHardcodedKeys.length > 0 || getDonatedApiKeys().length > 0;
+      const maxAttemptsForModel = hasMoreCandidates ? 1 : MAX_RETRIES + 1;
+
+      for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
         try {
-          const config = prepareModelCall(model, cfg, SYSTEM_PROMPT, taskType, useSearch);
+          recordModelRequest(model);
+          const config = prepareModelCall(model, cfg, SYSTEM_PROMPT, taskType, useSearch, effortOverride);
           const rawResult = await primaryProvider.generateTextWithThoughts(model, contents, config);
+          recordModelSuccess(model);
           const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
           let finalReplyText = parsedText || "hmm, I got nothing 🤔";
           if (reportedIssue && cfg.show_errors_in_chat !== false) {
             finalReplyText = reportedIssue + finalReplyText;
           }
 
-          const thinkingEffort = getThinkingEffort(model, cfg);
-          return { text: finalReplyText, thoughts, model, thinkingEffort };
+          const thinkingEffort = getThinkingEffort(model, cfg, effortOverride);
+          const rateLimitNotice = rateLimitNotes.length > 0 || hitRateLimitModels.length > 0
+            ? [...rateLimitNotes, ...(hitRateLimitModels.length > 0 ? [`⚠️ Hit rate limit on ${hitRateLimitModels.map(m => `\`${m}\``).join(", ")}; switched to \`${model}\`.`] : [])].join("\n")
+            : null;
+          return { text: finalReplyText, thoughts, model, thinkingEffort, failed: false, rateLimitNotice };
         } catch (err) {
-          const is429 = err?.message?.includes('"code":429') || err?.message?.includes("RESOURCE_EXHAUSTED") || err?.message?.includes("QUOTA_EXCEEDED") || err?.status === 429;
-          if (is429 && attempt < MAX_RETRIES) {
-            await sleep(retryDelays[attempt] || 5000);
-            continue;
+          const limitInfo = recordModelError(model, err);
+          if (limitInfo.isRateLimit) {
+            if (!hitRateLimitModels.includes(model)) hitRateLimitModels.push(model);
+            if (!hasMoreCandidates && attempt < maxAttemptsForModel - 1) {
+              await sleep(retryDelays[attempt] || 4000);
+              continue;
+            }
           }
           logger.error(`[Router] ${taskType} task failed on ${model}. Error:`, err.message);
           reportedIssue += `⚠️ *(Auto-Fallback: \`${taskType}\` task failed on \`${model}\`. Switching to next model...)*\n\n`;
@@ -440,25 +616,30 @@ export async function generateReply(channelId, userText, guildId = null, guild =
   }
 
   if (extraHardcodedKeys.length > 0) {
-    const extraResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", modelList, cfg, SYSTEM_PROMPT, contents, taskType, useSearch, reportedIssue);
+    const extraResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", orderedModels, cfg, SYSTEM_PROMPT, contents, taskType, useSearch, reportedIssue, effortOverride);
     if (extraResult) return extraResult;
   }
 
   const donatedKeys = getDonatedApiKeys();
   if (donatedKeys.length > 0) {
     logger.log(`[Router] Primary API key failed on ${taskType}. Attempting ${taskType} fallback with ${donatedKeys.length} donated key(s)...`);
-    const donatedResult = await tryKeyPool(donatedKeys, "Donated", modelList, cfg, SYSTEM_PROMPT, contents, taskType, useSearch, reportedIssue);
+    const donatedResult = await tryKeyPool(donatedKeys, "Donated", orderedModels, cfg, SYSTEM_PROMPT, contents, taskType, useSearch, reportedIssue, effortOverride);
     if (donatedResult) return donatedResult;
   }
 
-  if (taskType !== "NORMAL") {
+  if (taskType !== "NORMAL" && !isPinnedModel) {
     reportedIssue += `⚠️ *(Auto-Fallback: All \`${taskType}\` models failed. Falling back to \`NORMAL\` models...)*\n\n`;
+    const { healthy: healthyDef, limited: limitedDef } = partitionModelsByRateLimit(modelsDefault);
+    const orderedDefault = healthyDef.length > 0 ? healthyDef : limitedDef.map(l => l.model);
+
     if (primaryProvider) {
-      for (const model of modelsDefault) {
+      for (const model of orderedDefault) {
         try {
           logger.debug(`[Router] Attempting ultimate fallback model: ${model}`);
-          const fallbackConfig = prepareModelCall(model, cfg, SYSTEM_PROMPT, "NORMAL", false);
+          recordModelRequest(model);
+          const fallbackConfig = prepareModelCall(model, cfg, SYSTEM_PROMPT, "NORMAL", false, effortOverride);
           const rawResult = await primaryProvider.generateTextWithThoughts(model, contents, fallbackConfig);
+          recordModelSuccess(model);
           const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
           let finalReplyText = parsedText || "hmm, I got nothing 🤔";
 
@@ -466,9 +647,11 @@ export async function generateReply(channelId, userText, guildId = null, guild =
             finalReplyText = reportedIssue + finalReplyText;
           }
 
-          const thinkingEffort = getThinkingEffort(model, cfg);
-          return { text: finalReplyText, thoughts, model, thinkingEffort };
+          const thinkingEffort = getThinkingEffort(model, cfg, effortOverride);
+          return { text: finalReplyText, thoughts, model, thinkingEffort, failed: false, rateLimitNotice: rateLimitNotes.join("\n") || null };
         } catch (err) {
+          const limitInfo = recordModelError(model, err);
+          if (limitInfo.isRateLimit && !hitRateLimitModels.includes(model)) hitRateLimitModels.push(model);
           logger.error(`[Router] Fallback default model ${model} failed. Error:`, err.message);
           reportedIssue += `⚠️ *(Auto-Fallback: \`${model}\` failed...)*\n\n`;
         }
@@ -476,22 +659,25 @@ export async function generateReply(channelId, userText, guildId = null, guild =
     }
 
     if (extraHardcodedKeys.length > 0) {
-      const extraDefaultResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", modelsDefault, cfg, SYSTEM_PROMPT, contents, "NORMAL", false, reportedIssue);
+      const extraDefaultResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", orderedDefault, cfg, SYSTEM_PROMPT, contents, "NORMAL", false, reportedIssue, effortOverride);
       if (extraDefaultResult) return extraDefaultResult;
     }
 
     if (donatedKeys.length > 0) {
       logger.log(`[Router] Primary API key failed on NORMAL fallback. Attempting NORMAL fallback with ${donatedKeys.length} donated key(s)...`);
-      const donatedDefaultResult = await tryKeyPool(donatedKeys, "Donated", modelsDefault, cfg, SYSTEM_PROMPT, contents, "NORMAL", false, reportedIssue);
+      const donatedDefaultResult = await tryKeyPool(donatedKeys, "Donated", orderedDefault, cfg, SYSTEM_PROMPT, contents, "NORMAL", false, reportedIssue, effortOverride);
       if (donatedDefaultResult) return donatedDefaultResult;
     }
   }
 
   logger.error("[Router] FATAL: All models in all lists and donated keys exhausted.");
+  const rateLimitNotice = hitRateLimitModels.length > 0 || limitedModels.length > 0
+    ? `⚠️ Rate limit reached on: ${[...new Set([...hitRateLimitModels, ...limitedModels.map(l => l.model)])].map(m => `\`${m}\``).join(", ")}.`
+    : (rateLimitNotes.join("\n") || null);
   const fatalMsg = (cfg.show_errors_in_chat === false)
     ? "⚠️ *[All models failed - check logs]* I had an error with all available models. Out of tokens or quota! 🤦‍♂️"
     : reportedIssue + "I had an error with all available models. Out of tokens or quota! 🤦‍♂️";
-  return { text: fatalMsg, thoughts: "", model: "none" };
+  return { text: fatalMsg, thoughts: "", model: "none", failed: true, rateLimitNotice };
 }
 
 /**
