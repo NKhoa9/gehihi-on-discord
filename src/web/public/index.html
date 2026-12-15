@@ -88,6 +88,19 @@
           </form>
           <div id="disabled-channels-list" class="chip-list"></div>
         </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>♻️ Reset All Settings</h2>
+              <p class="muted small">Globally reset selected bot settings to their defaults. API keys are not affected.</p>
+            </div>
+          </div>
+          <div id="reset-scopes-grid" class="toggle-grid"></div>
+          <div class="form-actions">
+            <button id="reset-selected-settings-btn" type="button" class="btn btn-danger">Reset Selected Settings</button>
+          </div>
+        </div>
       </section>
 
       <!-- Tab: Config Sections -->
@@ -175,6 +188,99 @@
             </div>
           </div>
           <div id="google-models-error" class="alert alert-error hidden"></div>
+          <div>
+            <strong class="small">Available Models (click to add/remove)</strong>
+            <div id="available-models-panel" class="chip-list catalog-panel"></div>
+          </div>
+          <div>
+            <strong class="small">Routing Groups (click to add/remove)</strong>
+            <div id="available-groups-panel" class="chip-list catalog-panel"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🌍 Global Default Routing</h2>
+              <p class="muted small">Model or routing group used by channels without their own override. Default is the Auto routing group.</p>
+            </div>
+            <span id="global-routing-status" class="pill pill-muted">Auto group</span>
+          </div>
+          <form id="global-routing-form" class="form-grid">
+            <label class="field">
+              <span>Mode</span>
+              <select id="global-routing-mode">
+                <option value="auto">auto (Auto routing group)</option>
+                <option value="group">routing group</option>
+                <option value="model">model</option>
+              </select>
+            </label>
+            <label class="field" id="global-routing-group-field">
+              <span>Routing Group</span>
+              <select id="global-routing-group"></select>
+            </label>
+            <label class="field hidden" id="global-routing-model-field">
+              <span>Model</span>
+              <input id="global-routing-model" type="text" list="known-models-datalist" placeholder="e.g. gemini-3.6-flash" />
+            </label>
+            <label class="field">
+              <span>Thinking Effort Override</span>
+              <select id="global-routing-effort">
+                <option value="">default (use route/model effort)</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </label>
+            <div class="form-actions full-span">
+              <button id="global-routing-reset-btn" type="button" class="btn btn-secondary">Reset to Auto</button>
+              <button type="submit" class="btn btn-primary">Save Global Routing</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>📡 Per-Channel Routing Overrides</h2>
+              <p class="muted small">Override the routing group/model and thinking effort for one channel. Reset to fall back to global defaults.</p>
+            </div>
+          </div>
+          <form id="channel-routing-form" class="form-grid">
+            <label class="field">
+              <span>Channel</span>
+              <select id="channel-routing-select" class="hidden"></select>
+              <input id="channel-routing-id" type="text" placeholder="Discord Channel ID" />
+            </label>
+            <label class="field">
+              <span>Mode</span>
+              <select id="channel-routing-mode">
+                <option value="default">default (use global)</option>
+                <option value="auto">auto</option>
+                <option value="group">routing group</option>
+                <option value="model">model</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Target (routing group or model)</span>
+              <input id="channel-routing-target" type="text" list="routing-target-datalist" placeholder="Routing group or model ID" />
+            </label>
+            <label class="field">
+              <span>Thinking Effort Override</span>
+              <select id="channel-routing-effort">
+                <option value="">default</option>
+                <option value="auto">auto</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </label>
+            <div class="form-actions full-span">
+              <button type="submit" class="btn btn-primary">Save Channel Routing</button>
+            </div>
+          </form>
+          <datalist id="routing-target-datalist"></datalist>
+          <div id="channel-routing-list" class="list-rows"></div>
         </div>
 
         <div class="card">
@@ -197,7 +303,7 @@
             <div class="card-header">
               <div>
                 <h2>🎯 Task Categories (<code>user_config.json</code>)</h2>
-                <p class="muted small">Assign model series pools or concrete model IDs to task categories</p>
+                <p class="muted small">Assign model IDs or routing groups to task categories</p>
               </div>
             </div>
             <form id="create-category-form" class="inline-form">
@@ -206,43 +312,25 @@
             </form>
             <div id="task-categories-list" class="stack"></div>
           </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>📦 Series Pools (<code>models.json</code>)</h2>
-                <p class="muted small">Manage ordered fallback model pools</p>
-              </div>
+        </div>
+      <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🧭 Advanced Routing Groups</h2>
+              <p class="muted small">A routing group holds ordered rules; each rule maps to an ordered model list with fallback. Manage here (admin only). Auto is stored in <code>settings/auto_routing.json</code>; custom groups in <code>settings/routing_groups.json</code>.</p>
             </div>
-            <form id="create-series-form" class="inline-form">
-              <input id="new-series-name" type="text" placeholder="New series name (e.g. pro-series)" />
-              <button type="submit" class="btn btn-secondary">Create Series</button>
-            </form>
-            <div id="series-pools-list" class="stack"></div>
+            <div class="btn-group">
+              <button id="routing-probe-btn" type="button" class="btn btn-sm btn-secondary">🔍 Check Rate Limits</button>
+              <button id="new-routing-group-btn" type="button" class="btn btn-sm btn-primary">+ New Routing Group</button>
+            </div>
           </div>
+          <div id="routing-groups-list" class="stack"></div>
+          <div id="routing-editor-card" class="routing-editor hidden"></div>
         </div>
       </section>
 
       <!-- Tab: API Keys -->
       <section id="tab-keys" class="tab-panel hidden">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>🧭 Advanced Routing Groups</h2>
-              <p class="muted small">Routing groups classify messages and assign models + thinking effort. Use <code>/routing</code> commands or manage here.</p>
-            </div>
-            <div class="btn-group">
-              <button id="routing-probe-btn" type="button" class="btn btn-sm btn-secondary">🔍 Check Rate Limits</button>
-            </div>
-          </div>
-          <div id="routing-groups-list" class="stack"></div>
-          <form id="create-routing-group-form" class="form-grid">
-            <label class="field"><span>Group Name</span><input id="routing-group-name" type="text" placeholder="e.g. creative" /></label>
-            <label class="field full-span"><span>Criteria</span><input id="routing-group-criteria" type="text" placeholder="When Gemini should choose this group" /></label>
-            <div class="form-actions full-span"><button type="submit" class="btn btn-secondary">Create Routing Group</button></div>
-          </form>
-        </div>
-
         <div class="two-col">
           <div class="card">
             <div class="card-header">

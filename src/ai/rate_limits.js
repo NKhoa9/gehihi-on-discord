@@ -4,6 +4,26 @@ import { logger } from "../utils/logger.js";
 
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
 const RPM_WINDOW_MS = 60 * 1000;
+const HIGH_DEMAND_MIN_MS = 1 * 60 * 1000;       // 1 minute
+const HIGH_DEMAND_MAX_MS = 10 * 60 * 1000;      // 10 minutes
+const QUOTA_EXHAUSTED_COOLDOWN_MS = 20 * 60 * 60 * 1000; // 20 hours
+
+/**
+ * Distinguishes a full quota exhaustion (per day) from transient high demand.
+ * Quota messages typically mention per-day limits, "quota exceeded", or billing.
+ */
+export function isQuotaExhaustedError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("per day") ||
+    msg.includes("perday") ||
+    msg.includes("daily limit") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("quota_exceeded") ||
+    msg.includes("billing") ||
+    msg.includes("free tier")
+  );
+}
 
 /**
  * Map<modelName, {
@@ -85,11 +105,24 @@ export function recordModelError(model, err) {
 
   if (isRateLimitError(err)) {
     entry.consecutiveRateLimits += 1;
-    const parsedMs = parseRetryDelayMs(err);
-    const backoffMs = Math.min(5 * 60 * 1000, parsedMs * Math.min(3, entry.consecutiveRateLimits));
+    const isQuotaOut = isQuotaExhaustedError(err);
+    let backoffMs;
+    let reason;
+    if (isQuotaOut) {
+      // Daily quota exhausted: rest for 20 hours
+      backoffMs = QUOTA_EXHAUSTED_COOLDOWN_MS;
+      reason = "quota exhausted";
+    } else {
+      // High demand / per-minute limit: rest 1-10 minutes
+      const parsedMs = parseRetryDelayMs(err);
+      const spread = Math.min(3, entry.consecutiveRateLimits);
+      backoffMs = Math.max(HIGH_DEMAND_MIN_MS, Math.min(HIGH_DEMAND_MAX_MS, parsedMs * spread));
+      reason = "high demand";
+    }
     entry.rateLimitedUntil = now + backoffMs;
-    logger.warn(`[RateLimit] ${model} rate-limited; cooling down for ${Math.round(backoffMs / 1000)}s`);
-    return { isRateLimit: true, cooldownMs: backoffMs, retryAt: entry.rateLimitedUntil };
+    entry.rateLimitReason = reason;
+    logger.warn(`[RateLimit] ${model} rate-limited (${reason}); resting for ${Math.round(backoffMs / 60000)}min`);
+    return { isRateLimit: true, reason, cooldownMs: backoffMs, retryAt: entry.rateLimitedUntil };
   }
 
   return { isRateLimit: false, cooldownMs: 0, retryAt: null };

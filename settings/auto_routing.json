@@ -1,0 +1,84 @@
+{
+  "name": "auto",
+  "description": "Auto routing - Gemini picks the best rule for each message",
+  "prompt": "Classify the user message into exactly one rule and reply with ONLY its number:\n1: when user asks for tasks that requires a high level of thinking, effort, reasoning >= high; codes, difficult math, difficult problems solving involved\n2: when user ask for general assistance with small tasks: easy math, short code, problems that can be easily solved\n3: when user is chatting and doesnt nessesary want the AI to solve any task for them: just general conversation\n4: only when there's no image or attachments, use when others fail\n5: use for web search, when user asks for up-to-date information\n6: context compaction\nreply with only one of those numbers above",
+  "rules": [
+    {
+      "name": "complex_tasks",
+      "description": "High level thinking, reasoning >= high, code, difficult math, difficult problem solving",
+      "conditions": {},
+      "models": [
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash"
+      ],
+      "thinkingEffort": "high",
+      "useSearch": false,
+      "priority": 6
+    },
+    {
+      "name": "general_tasks",
+      "description": "General assistance with small tasks: easy math, short code, easily solved problems",
+      "conditions": {},
+      "models": [
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3-flash-preview"
+      ],
+      "thinkingEffort": "medium",
+      "useSearch": false,
+      "priority": 5
+    },
+    {
+      "name": "general_conversation",
+      "description": "Chatting, general conversation without a concrete task",
+      "conditions": {},
+      "models": [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite"
+      ],
+      "thinkingEffort": "low",
+      "useSearch": false,
+      "priority": 4
+    },
+    {
+      "name": "gemma_fallback",
+      "description": "No image or attachments; used when others fail",
+      "conditions": {
+        "hasAttachments": false
+      },
+      "models": [
+        "gemma-4-31b-it",
+        "gemma-4-24b-a4b-it"
+      ],
+      "thinkingEffort": "medium",
+      "useSearch": false,
+      "priority": 3
+    },
+    {
+      "name": "search",
+      "description": "Web search for up-to-date information",
+      "conditions": {},
+      "models": [
+        "gemma-4-31b-it",
+        "gemma-4-24b-a4b-it"
+      ],
+      "thinkingEffort": "medium",
+      "useSearch": true,
+      "priority": 2
+    },
+    {
+      "name": "compaction",
+      "description": "Context compaction",
+      "conditions": {},
+      "models": [
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite"
+      ],
+      "thinkingEffort": "medium",
+      "useSearch": false,
+      "priority": 1
+    }
+  ]
+}

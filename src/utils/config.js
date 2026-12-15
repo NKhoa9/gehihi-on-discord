@@ -19,6 +19,8 @@ export const USER_CONFIG_KEYS = new Set([
   "scheduled_tasks",
   "channel_settings",
   "routing_groups",
+  "global_routing",
+  "classifier_prompt",
 ]);
 
 function readJsonFile(filePath, label) {

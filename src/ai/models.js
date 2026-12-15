@@ -284,15 +284,89 @@ export function moveModelInTask(category, item, { direction, position }) {
  * Loads the model registry (categories/series) from models.json.
  * Falls back to DEFAULT_MODEL_REGISTRY on error or missing file.
  */
-export function loadModelRegistry() {
+const RESERVED_MODELS_KEYS = new Set(["models", "routing_groups"]);
+
+function readModelsFile() {
   try {
     if (fs.existsSync(MODELS_FILE)) {
-      return JSON.parse(fs.readFileSync(MODELS_FILE, "utf-8"));
+      const parsed = JSON.parse(fs.readFileSync(MODELS_FILE, "utf-8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
     }
   } catch (err) {
     logger.warn("Failed to load models.json, using defaults:", err.message);
   }
-  return DEFAULT_MODEL_REGISTRY;
+  return {};
+}
+
+/**
+ * Legacy series registry view: returns only non-reserved keys (name -> model array).
+ * With the repurposed models.json, "models" and "routing_groups" are reserved lists.
+ */
+export function loadModelRegistry() {
+  const raw = readModelsFile();
+  const registry = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (RESERVED_MODELS_KEYS.has(key)) continue;
+    if (Array.isArray(value)) registry[key] = value;
+  }
+  return registry;
+}
+
+/** All models the admin has marked as available. */
+export function getAvailableModels() {
+  const raw = readModelsFile();
+  return Array.isArray(raw.models) ? raw.models.map(String) : [];
+}
+
+/** Routing group names the admin has marked as available. */
+export function getAvailableRoutingGroups() {
+  const raw = readModelsFile();
+  return Array.isArray(raw.routing_groups) ? raw.routing_groups.map(String) : [];
+}
+
+function writeModelsFile(next) {
+  fs.mkdirSync(path.dirname(MODELS_FILE), { recursive: true });
+  fs.writeFileSync(MODELS_FILE, JSON.stringify(next, null, 2), "utf-8");
+}
+
+/** Adds or removes a model from the available models list (toggle). */
+export function toggleAvailableModel(modelId) {
+  const clean = String(modelId || "").trim();
+  if (!clean) return { success: false, error: "Model ID is required." };
+  const raw = readModelsFile();
+  const list = Array.isArray(raw.models) ? raw.models.map(String) : [];
+  const idx = list.indexOf(clean);
+  let added;
+  if (idx === -1) {
+    list.push(clean);
+    added = true;
+  } else {
+    list.splice(idx, 1);
+    added = false;
+  }
+  raw.models = list;
+  writeModelsFile(raw);
+  return { success: true, added, models: list };
+}
+
+/** Adds or removes a routing group name from the available routing groups list (toggle). */
+export function toggleAvailableRoutingGroup(groupName) {
+  const clean = String(groupName || "").trim();
+  if (!clean) return { success: false, error: "Routing group name is required." };
+  const raw = readModelsFile();
+  const list = Array.isArray(raw.routing_groups) ? raw.routing_groups.map(String) : [];
+  const idx = list.indexOf(clean);
+  let added;
+  if (idx === -1) {
+    list.push(clean);
+    added = true;
+  } else {
+    list.splice(idx, 1);
+    added = false;
+  }
+  raw.routing_groups = list;
+  writeModelsFile(raw);
+  return { success: true, added, routing_groups: list };
 }
 
 /**
@@ -348,13 +422,13 @@ export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModel
       return resolveModelList(modelsCfg.thinking || modelsCfg.default || [], registry);
 
     case "LIVE":
-      return resolveModelList(modelsCfg.live || ["live-series"], registry);
+      return resolveModelList(modelsCfg.live || [], registry);
 
     case "IMAGE_GEN":
-      return resolveModelList(modelsCfg.image_gen || ["image-gen-series"], registry);
+      return resolveModelList(modelsCfg.image_gen || [], registry);
 
     case "VIDEO_GEN":
-      return resolveModelList(modelsCfg.video_gen || ["video-gen-series"], registry);
+      return resolveModelList(modelsCfg.video_gen || [], registry);
 
     case "NORMAL":
       return resolveModelList(modelsCfg.default || [], registry);

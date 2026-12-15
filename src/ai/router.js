@@ -10,7 +10,7 @@ import { AIProvider, GeminiProvider, createGeminiProvider } from "./provider.js"
 import { getHardcodedApiKeys, getDonatedApiKeys } from "../core/keys.js";
 import { getTaskModels, resolveModelList, loadModelRegistry } from "./models.js";
 import { buildFeedbackBlock } from "../core/feedback.js";
-import { getChannelSetting, getRoutingGroups, resolveRoutingGroupModels } from "../core/routing.js";
+import { getChannelSetting, getRoutingGroups, getRoutingGroup, resolveRoutingGroupModels, getClassifierPrompt, getGlobalRouting } from "../core/routing.js";
 import {
   recordModelRequest,
   recordModelSuccess,
@@ -237,6 +237,7 @@ export async function classifyPrompt(text) {
 /**
  * Single lightweight Gemini decision call for task classification, routing group selection,
  * and thinking effort selection — keeps API quota usage minimal.
+ * Now uses rule-based routing groups with evaluateRuleConditions.
  */
 export async function classifyAndRoutePrompt(
   text,
@@ -263,7 +264,7 @@ export async function classifyAndRoutePrompt(
   if ((needGroup && groupNames.length > 0) || needEffort) {
     maxOutputTokens = 70;
     const groupLines = groupNames
-      .map(name => `- ${name}: ${groups[name]?.criteria || "General"}`)
+      .map(name => `- ${name}: ${groups[name]?.description || "General"}`)
       .join("\n");
     prompt = `Route this user message using task type, routing group, and thinking effort.
 Tasks: SEARCH (up-to-date news/weather/real-time facts), THINKING (complex coding/math/logic/deep analysis), NORMAL (casual chat/basic Q&A).
@@ -314,6 +315,48 @@ User message: "${snippet}"`;
     }
   }
   return { taskType: "NORMAL", groupName: null, effort: null };
+}
+
+/**
+ * Asks the classifier (Gemini decision) to pick a rule number from a routing group.
+ * Returns a 1-based rule index, or null when classification is unavailable.
+ */
+export async function classifyAutoRule(text, group, cfg = loadConfig()) {
+  if (!group || !Array.isArray(group.rules) || group.rules.length === 0) return null;
+  const provider = getPrimaryProvider();
+  if (!provider) return null;
+
+  const classifierModels = getTaskModels("CLASSIFIER", cfg);
+  if (!classifierModels || classifierModels.length === 0) return null;
+
+  const { healthy, limited } = partitionModelsByRateLimit(classifierModels);
+  const candidates = healthy.length > 0 ? healthy : limited.map(l => l.model);
+
+  const snippet = String(text || "").replace(/\s+/g, " ").trim().substring(0, 500);
+  const promptBase = (group.prompt && String(group.prompt).trim()) || getClassifierPrompt(cfg) || "Classify the message and reply with only a rule number.";
+  const prompt = `${promptBase}\n\nMessage: "${snippet}"`;
+
+  for (const model of candidates) {
+    try {
+      recordModelRequest(model);
+      const reply = await provider.generateText(
+        model,
+        [{ role: "user", parts: [{ text: prompt }] }],
+        { maxOutputTokens: 8, temperature: 0 }
+      );
+      recordModelSuccess(model);
+      const numMatch = String(reply || "").match(/\d+/);
+      if (numMatch) {
+        const n = parseInt(numMatch[0], 10);
+        if (n >= 1 && n <= group.rules.length) return n;
+      }
+      return null;
+    } catch (err) {
+      recordModelError(model, err);
+      logger.warn(`[AutoRule] Classifier failed on ${model}, trying next...`);
+    }
+  }
+  return null;
 }
 
 /**
@@ -412,6 +455,8 @@ export async function generateReply(channelId, userText, guildId = null, guild =
   const registry = loadModelRegistry();
   const routingGroups = getRoutingGroups(cfg);
   const channelSetting = getChannelSetting(channelId, cfg);
+  const hasAttachments = history.some((e) => Array.isArray(e.attachments) && e.attachments.length > 0);
+  const routeContext = { text: cleanedUserText, hasAttachments, isLive: false };
   const allCategories = { ...(cfg.models || {}), ...registry, ...routingGroups };
 
   // 1. Check for explicit [CATEGORY: <name>]
@@ -455,90 +500,74 @@ export async function generateReply(channelId, userText, guildId = null, guild =
     }
   }
 
-  const isPinnedModel = channelSetting.mode === "model" && Boolean(channelSetting.target);
-  const isPinnedGroup = channelSetting.mode === "group" && Boolean(channelSetting.target);
-  const needsAutoEffort = channelSetting.thinking_effort === "auto" || (channelSetting.mode === "auto" && !channelSetting.thinking_effort);
-  const needsAutoGroup = channelSetting.mode === "auto" || (channelSetting.mode === "default" && Boolean(cfg.routing_groups && Object.keys(cfg.routing_groups).length > 0));
-
-  let autoDecision = { taskType, groupName: null, effort: null };
-  if (!explicitForced && (!isPinnedModel || channelSetting.thinking_effort === "auto")) {
-    if (cleanedUserText.length > 10 || channelSetting.mode === "auto" || channelSetting.thinking_effort === "auto") {
-      autoDecision = await classifyAndRoutePrompt(cleanedUserText, {
-        cfg,
-        routingGroups,
-        needGroup: needsAutoGroup && !isPinnedModel && !isPinnedGroup,
-        needEffort: needsAutoEffort,
-      });
-      if (!isPinnedModel && !isPinnedGroup) {
-        taskType = autoDecision.taskType;
-      }
-      logger.debug(`[Router] Gemini decision: task=${autoDecision.taskType}, group=${autoDecision.groupName}, effort=${autoDecision.effort}`);
+  const globalRouting = getGlobalRouting(cfg);
+  let effectiveMode = "auto";
+  let effectiveTarget = null;
+  if (channelSetting.mode === "model" && channelSetting.target) {
+    effectiveMode = "model";
+    effectiveTarget = channelSetting.target;
+  } else if (channelSetting.mode === "group" && channelSetting.target) {
+    effectiveMode = "group";
+    effectiveTarget = channelSetting.target;
+  } else if (channelSetting.mode === "auto") {
+    effectiveMode = "auto";
+  } else {
+    // Channel uses "default": follow the global routing setting (Auto when unset).
+    if (globalRouting.mode === "model" && globalRouting.target) {
+      effectiveMode = "model";
+      effectiveTarget = globalRouting.target;
+    } else if (globalRouting.mode === "group" && globalRouting.target && getRoutingGroup(globalRouting.target)) {
+      effectiveMode = "group";
+      effectiveTarget = globalRouting.target;
+    } else {
+      effectiveMode = "auto";
     }
   }
+  const isPinnedModel = effectiveMode === "model" && Boolean(effectiveTarget);
 
   let effortOverride = null;
   if (channelSetting.thinking_effort && channelSetting.thinking_effort !== "auto") {
     effortOverride = channelSetting.thinking_effort;
-  } else if (needsAutoEffort && autoDecision.effort) {
-    effortOverride = autoDecision.effort;
-  } else if (forcedGroupName && routingGroups[forcedGroupName]?.default_effort) {
-    effortOverride = routingGroups[forcedGroupName].default_effort;
-  } else if (isPinnedGroup && routingGroups[channelSetting.target]?.default_effort) {
-    effortOverride = routingGroups[channelSetting.target].default_effort;
+  } else if (!channelSetting.thinking_effort && globalRouting.thinking_effort && globalRouting.thinking_effort !== "auto") {
+    effortOverride = globalRouting.thinking_effort;
   }
 
   const modelsDefault = getTaskModels("NORMAL", cfg, registry);
-  const modelsSearch = getTaskModels("SEARCH", cfg, registry);
-  const modelsThinking = getTaskModels("THINKING", cfg, registry);
-
-  let modelList = modelsDefault;
+  let modelList = [];
   let useSearch = false;
   const lowerTask = taskType.toLowerCase();
 
   if (explicitForced) {
     if (taskType === "SEARCH") {
-      modelList = modelsSearch;
+      modelList = getTaskModels("SEARCH", cfg, registry);
       useSearch = true;
     } else if (taskType === "THINKING") {
-      modelList = modelsThinking;
+      modelList = getTaskModels("THINKING", cfg, registry);
     } else if (forcedGroupName) {
-      modelList = resolveRoutingGroupModels(forcedGroupName, cfg, registry);
+      const res = resolveRoutingGroupModels(forcedGroupName, routeContext, cfg, registry);
+      modelList = res.models;
+      if (res.thinkingEffort && res.thinkingEffort !== "auto") effortOverride = effortOverride || res.thinkingEffort;
+      useSearch = res.useSearch;
     } else if (cfg.models?.[lowerTask]) {
       modelList = resolveModelList(cfg.models[lowerTask], registry);
-    } else if (registry[lowerTask]) {
-      modelList = resolveModelList([lowerTask], registry);
     }
   } else if (isPinnedModel) {
-    modelList = resolveModelList([channelSetting.target], registry);
-    if (autoDecision.taskType === "SEARCH" && channelSetting.thinking_effort === "auto") {
-      useSearch = true;
+    modelList = resolveModelList([effectiveTarget], registry);
+  } else {
+    const groupName = effectiveMode === "group" && effectiveTarget ? effectiveTarget : "auto";
+    const group = getRoutingGroup(groupName);
+    let ruleIndex = null;
+    const shouldClassify = Boolean(group) && (groupName === "auto" || String(group.prompt || "").trim().length > 0);
+    if (shouldClassify) {
+      ruleIndex = await classifyAutoRule(cleanedUserText, group, cfg);
+      logger.debug(`[Router] Auto rule decision: group=${groupName}, rule=${ruleIndex ?? "(fallback by conditions)"}`);
     }
-  } else if (isPinnedGroup) {
-    modelList = resolveRoutingGroupModels(channelSetting.target, cfg, registry);
-    if (routingGroups[channelSetting.target]?.task_types?.includes("SEARCH")) {
-      useSearch = true;
-    }
-  } else if (needsAutoGroup && autoDecision.groupName && routingGroups[autoDecision.groupName]) {
-    const groupModels = resolveRoutingGroupModels(autoDecision.groupName, cfg, registry);
-    const taskModels = taskType === "SEARCH" ? modelsSearch : (taskType === "THINKING" ? modelsThinking : modelsDefault);
-    if (taskType === "SEARCH" || routingGroups[autoDecision.groupName]?.task_types?.includes("SEARCH")) {
-      useSearch = true;
-    }
-    modelList = [...new Set([...groupModels, ...taskModels])];
-  } else if (taskType === "SEARCH") {
-    modelList = modelsSearch;
-    useSearch = true;
-  } else if (taskType === "THINKING") {
-    modelList = modelsThinking;
-  } else if (cfg.models?.[lowerTask]) {
-    modelList = resolveModelList(cfg.models[lowerTask], registry);
-  } else if (registry[lowerTask]) {
-    modelList = resolveModelList([lowerTask], registry);
+    const res = resolveRoutingGroupModels(groupName, { ...routeContext, ruleIndex }, cfg, registry);
+    modelList = res.models;
+    if (res.thinkingEffort && res.thinkingEffort !== "auto") effortOverride = effortOverride || res.thinkingEffort;
+    useSearch = res.useSearch;
   }
 
-  if (!modelList || modelList.length === 0) {
-    modelList = modelsDefault;
-  }
 
   // Partition models by live rate-limit state to avoid wasting calls on cooling-down models
   const { healthy: healthyModels, limited: limitedModels } = partitionModelsByRateLimit(modelList);
