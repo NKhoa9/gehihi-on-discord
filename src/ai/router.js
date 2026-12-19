@@ -18,8 +18,8 @@ import {
   partitionModelsByRateLimit,
 } from "./rate_limits.js";
 
-const LIB_GEN_IMG = path.resolve("lib/gen_img");
-const LIB_GEN_VID = path.resolve("lib/gen_vid");
+const ART_GEN_IMG = path.resolve("artifacts/gen_img");
+const ART_GEN_VID = path.resolve("artifacts/gen_vid");
 
 /**
  * Resolves the thinking effort level ("low" | "medium" | "high") for a model.
@@ -179,7 +179,7 @@ export async function generateImage(prompt) {
             const extMap = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" };
             const ext = extMap[mimeType] || ".png";
             const filename = `gen_${Date.now()}${ext}`;
-            const filepath = path.join(LIB_GEN_IMG, filename);
+            const filepath = path.join(ART_GEN_IMG, filename);
             const buffer = Buffer.from(part.inlineData.data, "base64");
             fs.writeFileSync(filepath, buffer);
             logger.log(`[ImageGen] Generated image saved: ${filename}`);
@@ -212,7 +212,7 @@ export async function generateVideo(prompt) {
               const extMap = { "video/mp4": ".mp4", "video/webm": ".webm" };
               const ext = extMap[mimeType] || ".mp4";
               const filename = `gen_${Date.now()}${ext}`;
-              const filepath = path.join(LIB_GEN_VID, filename);
+              const filepath = path.join(ART_GEN_VID, filename);
               const buffer = Buffer.from(part.inlineData.data, "base64");
               fs.writeFileSync(filepath, buffer);
               logger.log(`[VideoGen] Generated video saved: ${filename}`);
@@ -238,7 +238,13 @@ export async function classifyAutoRule(text, group, cfg = loadConfig()) {
   const provider = getPrimaryProvider();
   if (!provider) return null;
 
-  const classifierModels = getTaskModels("CLASSIFIER", cfg);
+  // Use each group's own classifier models; fall back to the global default pool.
+  let classifierModels = Array.isArray(group.classifierModels)
+    ? resolveModelList(group.classifierModels, loadModelRegistry())
+    : [];
+  if (classifierModels.length === 0) {
+    classifierModels = getTaskModels("NORMAL", cfg);
+  }
   if (!classifierModels || classifierModels.length === 0) return null;
 
   const { healthy, limited } = partitionModelsByRateLimit(classifierModels);
@@ -396,7 +402,7 @@ export async function generateReply(channelId, userText, guildId = null, guild =
     // 2. Check if user specified [<CUSTOM_CATEGORY_OR_GROUP>]
     let customMatch = null;
     for (const catName of Object.keys(allCategories)) {
-      if (["default", "search", "thinking", "classifier", "live", "image_gen", "video_gen"].includes(catName)) continue;
+      if (["default", "search", "thinking", "live", "image_gen", "video_gen"].includes(catName)) continue;
       const regex = new RegExp(`\\[${catName}\\]`, "i");
       if (regex.test(userText)) {
         customMatch = catName;
@@ -800,9 +806,7 @@ Rules:
 - If the messages are just meaningless greetings/noise with no real context and there is no prior summary worth keeping, reply with exactly: NONE`;
 
     const registry = loadModelRegistry();
-    const classifierModels = getTaskModels("CLASSIFIER", cfg, registry);
-    const fallbackModels = getTaskModels("NORMAL", cfg, registry);
-    const candidates = classifierModels.length > 0 ? classifierModels : fallbackModels.slice(0, 1);
+    const candidates = getTaskModels("NORMAL", cfg, registry).slice(0, 2);
 
     const provider = getPrimaryProvider();
     if (!provider) return;

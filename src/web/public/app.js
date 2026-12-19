@@ -627,6 +627,7 @@ function renderRoutingGroups() {
           </div>
         </div>
         <div class="muted small">${escapeHtml(group.description || "")}</div>
+        ${(group.classifierModels || []).length ? `<div class="small"><span class="muted">Classifier models:</span> <code>${escapeHtml(group.classifierModels.join(", "))}</code></div>` : ""}
         ${group.prompt ? `<details><summary class="small muted">Classifier prompt</summary><pre class="log-viewer" style="margin-top:.4rem">${escapeHtml(group.prompt)}</pre></details>` : ""}
         <div class="pool-items">
           ${rules.length === 0 ? `<span class="muted small">(no rules yet - edit this group to add rules)</span>` : rules.map((rule, idx) => {
@@ -695,6 +696,7 @@ function renderAutoGroup() {
         <button type="button" class="btn btn-xs btn-secondary" data-edit-auto>Edit Auto</button>
       </div>
       <div class="muted small">${escapeHtml(group.description || "")}</div>
+      ${(group.classifierModels || []).length ? `<div class="small"><span class="muted">Classifier models:</span> <code>${escapeHtml(group.classifierModels.join(", "))}</code></div>` : ""}
       ${group.prompt ? `<details><summary class="small muted">Classifier prompt</summary><pre class="log-viewer" style="margin-top:.4rem">${escapeHtml(group.prompt)}</pre></details>` : ""}
       <div class="pool-items">
         ${rules.length === 0 ? `<span class="muted small">(no rules)</span>` : rules.map((rule, idx) => `
@@ -737,6 +739,7 @@ function cloneGroupForEditor(name, group, isNew = false) {
     originalName: isNew ? null : name,
     name: isNew ? "" : name,
     description: group?.description || "",
+    classifierModels: [...(group?.classifierModels || [])],
     prompt: group?.prompt || "",
     rules: (group?.rules || []).map((rule) => ({
       name: rule.name || "",
@@ -846,6 +849,8 @@ function syncRoutingEditorFromDom() {
   }
   const descEl = $("routing-edit-description");
   if (descEl) ed.description = descEl.value;
+  const clfEl = $("routing-edit-classifier-models");
+  if (clfEl) ed.classifierModels = clfEl.value.split(",").map(s => s.trim()).filter(Boolean);
   const promptEl = $("routing-edit-prompt");
   if (promptEl) ed.prompt = promptEl.value;
 
@@ -913,6 +918,11 @@ function renderRoutingGroupsEditor() {
           <input id="routing-edit-description" type="text" value="${escapeHtml(ed.description)}" placeholder="What this group is for" />
         </label>
       </div>
+      <label class="field">
+        <span>Classifier Models (comma separated, tried in order)</span>
+        <input id="routing-edit-classifier-models" type="text" list="known-models-datalist" value="${escapeHtml((ed.classifierModels || []).join(", "))}" placeholder="e.g. gemini-decision-1, gemini-3.5-flash-lite" />
+        <span class="help">Models used by Gemini Decision to pick a rule number for this group. Leave empty to fall back to the global default model pool.</span>
+      </label>
       <label class="field">
         <span>Classifier Prompt</span>
         <textarea id="routing-edit-prompt" class="routing-prompt" placeholder="Tell Gemini Decision how to pick a rule number (1-based in rules order). Leave empty to match rules by conditions only.">${escapeHtml(ed.prompt)}</textarea>
@@ -1038,6 +1048,7 @@ function renderRoutingGroupsEditor() {
       name,
       originalName: cur.originalName || undefined,
       description: String(cur.description || "").trim(),
+      classifierModels: cur.classifierModels || [],
       prompt: String(cur.prompt || "").trim(),
       rules,
     };

@@ -25,6 +25,7 @@ reply with only one of those numbers above`;
 export const DEFAULT_AUTO_ROUTING = {
   name: "auto",
   description: "Auto: Free - Gemini picks the best rule for each message (free tier)",
+  classifierModels: ["gemini-decision-1", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
   prompt: AUTO_GROUP_PROMPT,
   rules: [
     {
@@ -177,9 +178,13 @@ function sanitizeRules(rules) {
 
 function normalizeGroupRecord(name, raw, fallback = {}) {
   const source = raw && typeof raw === "object" ? raw : {};
+  const classifierModels = Array.isArray(source.classifierModels)
+    ? source.classifierModels.map(m => String(m).trim()).filter(Boolean)
+    : (Array.isArray(fallback.classifierModels) ? [...fallback.classifierModels] : []);
   return {
     name,
     description: String(source.description ?? fallback.description ?? "").trim(),
+    classifierModels,
     prompt: String(source.prompt ?? fallback.prompt ?? "").trim(),
     rules: sanitizeRules(source.rules !== undefined ? source.rules : (fallback.rules || [])),
   };
@@ -222,6 +227,7 @@ export function saveAutoRoutingGroup(data = {}) {
   })();
   const next = normalizeGroupRecord("auto", {
     description: data.description !== undefined ? data.description : current.description,
+    classifierModels: data.classifierModels !== undefined ? data.classifierModels : current.classifierModels,
     prompt: data.prompt !== undefined ? data.prompt : current.prompt,
     rules: data.rules !== undefined ? data.rules : current.rules,
   }, DEFAULT_AUTO_ROUTING);
@@ -334,7 +340,7 @@ export function resolveRoutingGroupModels(groupName, context = {}, cfg = loadCon
   };
 }
 
-export function createOrUpdateRoutingGroup(name, { description, prompt, rules } = {}) {
+export function createOrUpdateRoutingGroup(name, { description, prompt, rules, classifierModels } = {}) {
   const cleanName = normalizeGroupName(name);
   if (!cleanName) return { success: false, error: "Invalid group name." };
 
@@ -342,6 +348,7 @@ export function createOrUpdateRoutingGroup(name, { description, prompt, rules } 
     const existing = loadAutoRoutingGroup();
     const next = saveAutoRoutingGroup({
       description: description ?? existing.description,
+      classifierModels: classifierModels ?? existing.classifierModels,
       prompt: prompt ?? existing.prompt,
       rules: rules !== undefined ? rules : existing.rules,
     });
@@ -351,12 +358,12 @@ export function createOrUpdateRoutingGroup(name, { description, prompt, rules } 
   const groups = loadCustomRoutingGroups();
   const existing = groups[cleanName] || {};
 
-  const next = {
-    name: cleanName,
-    description: String(description ?? existing.description ?? "Custom routing group").trim(),
-    prompt: String(prompt ?? existing.prompt ?? "").trim(),
-    rules: sanitizeRules(rules !== undefined ? rules : (existing.rules || [])),
-  };
+  const next = normalizeGroupRecord(cleanName, {
+    description: description ?? existing.description ?? "Custom routing group",
+    classifierModels: classifierModels ?? existing.classifierModels,
+    prompt: prompt ?? existing.prompt,
+    rules: rules !== undefined ? rules : (existing.rules || []),
+  }, { description: "Custom routing group" });
 
   groups[cleanName] = next;
   saveCustomRoutingGroups(groups);

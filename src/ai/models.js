@@ -401,7 +401,7 @@ export function resolveModelList(list, registry = loadModelRegistry()) {
 /**
  * Resolves active models for a specific bot task.
  *
- * @param {"CLASSIFIER"|"SEARCH"|"THINKING"|"NORMAL"|"LIVE"|"IMAGE_GEN"|"VIDEO_GEN"} taskType
+ * @param {"NORMAL"|"LIVE"|"IMAGE_GEN"|"VIDEO_GEN"} taskType
  * @param {object} [cfg] - Current config object from loadConfig()
  * @param {Record<string, string[]>} [registry] - Model registry from loadModelRegistry()
  * @returns {string[]} List of concrete model names
@@ -412,9 +412,6 @@ export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModel
   const lowerTask = (taskType || "normal").toLowerCase();
 
   switch (upperTask) {
-    case "CLASSIFIER":
-      return resolveModelList(modelsCfg.classifier || modelsCfg.default || [], registry);
-
     case "SEARCH":
       return resolveModelList(modelsCfg.search || modelsCfg.default || [], registry);
 

@@ -38,8 +38,8 @@ Welcome to the Gemini Discord Bot codebase! This document provides a comprehensi
 - `src/core/emojis.js` — Server custom emoji awareness, prompt injection, and bidirectional name/ID resolution.
 - `src/core/memory.js` — Persistent per-guild memory tagging (`[MEMORY:ADD]`, `[MEMORY:EDIT]`, `[MEMORY:DELETE]`).
 - `src/media/attachments.js` — Dynamic file attachment handling: accepts any image/audio/video/PDF/code/text file without a hardcoded whitelist, with binary detection fallback.
-- `lib/ran_img/` — Library of random images the bot can send via `[IMG]` tag. Persists across restarts.
-- `lib/gen_img/` — AI-generated images stored here automatically. Gitignored.
+- `artifacts/ran_img/` — Library of random images the bot can send via `[IMG]` tag. Persists across restarts.
+- `artifacts/gen_img/` — AI-generated images stored here automatically. Gitignored.
 - `.env` — Environment secrets (DISCORD_TOKEN, GEMINI_API_KEY).
 - `context.md` — This file.
 

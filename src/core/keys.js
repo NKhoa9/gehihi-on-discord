@@ -3,8 +3,8 @@ import path from "path";
 import crypto from "crypto";
 import { logger } from "../utils/logger.js";
 
-const KEYS_FILE = path.resolve("lib/donated_keys.json");
-const HARDCODED_KEYS_FILE = path.resolve("lib/hardcoded_keys.json");
+const KEYS_FILE = path.resolve("artifacts/donated_keys.json");
+const HARDCODED_KEYS_FILE = path.resolve("artifacts/hardcoded_keys.json");
 const ENV_FILE = path.resolve(".env");
 
 function readJsonArray(filePath, label) {
@@ -53,7 +53,7 @@ export function maskApiKey(key) {
   return `${s.slice(0, 6)}••••${s.slice(-4)}`;
 }
 
-// ── Hardcoded / Primary Keys (.env + lib/hardcoded_keys.json) ───────────────
+// ── Hardcoded / Primary Keys (.env + artifacts/hardcoded_keys.json) ───────
 
 export function getHardcodedKeys() {
   const entries = [];
@@ -147,7 +147,7 @@ export function removeHardcodedKey(id) {
   return { success: true };
 }
 
-// ── Donated Keys (lib/donated_keys.json) ────────────────────────────────────
+// ── Donated Keys (artifacts/donated_keys.json) ────────────────────────────
 
 function loadKeys() {
   return readJsonArray(KEYS_FILE, "donated keys");

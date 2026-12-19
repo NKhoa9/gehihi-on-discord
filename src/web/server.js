@@ -638,6 +638,7 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
             }
             result = createOrUpdateRoutingGroup(body.name, {
               description: body.description,
+              classifierModels: body.classifierModels,
               prompt: body.prompt,
               rules: body.rules,
             });

@@ -1,6 +1,11 @@
 {
   "name": "auto",
   "description": "Auto: Free - Gemini picks the best rule for each message (free tier)",
+  "classifierModels": [
+    "gemini-decision-1",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite"
+  ],
   "prompt": "Classify the user message into exactly one rule and reply with ONLY its number:\n1: when user asks for tasks that requires a high level of thinking, effort, reasoning >= high; codes, difficult math, difficult problems solving involved\n2: when user asks for general assistance with small tasks: easy math, short code, problems that can be easily solved\n3: when user is chatting and doesn't necessarily want the AI to solve any task for them: just general conversation\n4: only when there's no image or attachments, use when others fail\n5: use for web search, when user asks for up-to-date information\n6: context compaction\nreply with only one of those numbers above",
   "rules": [
     {
@@ -8,6 +13,7 @@
       "description": "High level thinking, reasoning >= high, code, difficult math, difficult problem solving",
       "conditions": {},
       "models": [
+        "gemini-4-helium",
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.6-flash"

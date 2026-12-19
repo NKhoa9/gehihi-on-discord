@@ -4,13 +4,7 @@ import { logger } from "../utils/logger.js";
 import { loadConfig } from "../utils/config.js";
 import { isChannelDisabled } from "./channel_control.js";
 
-const MEMORIES_FILE = (() => {
-  const artifactsPath = path.resolve("artifacts/memories.json");
-  const libPath = path.resolve("lib/memories.json");
-  if (fs.existsSync(artifactsPath)) return artifactsPath;
-  if (fs.existsSync(libPath)) return libPath;
-  return fs.existsSync(path.dirname(artifactsPath)) ? artifactsPath : libPath;
-})();
+const MEMORIES_FILE = path.resolve("artifacts/memories.json");
 const UNIVERSAL_KEY = "_universal";
 
 const DEFAULT_TEMP_TTL_MINUTES = 240; // 4 hours

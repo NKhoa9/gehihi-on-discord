@@ -65,16 +65,16 @@ if (getHardcodedApiKeys().length === 0) {
 }
 
 // ── Lib Directory Setup ─────────────────────────────────────────────────────
-const LIB_IMG = path.resolve("lib/img");
-const LIB_GEN_IMG = path.resolve("lib/gen_img");
-const LIB_GEN_VID = path.resolve("lib/gen_vid");
-const LIB_CACHE = path.resolve("lib/cache");
-const LIB_CUSTOM_IMG = path.resolve("lib/custom_img");
-fs.mkdirSync(LIB_IMG, { recursive: true });
-fs.mkdirSync(LIB_GEN_IMG, { recursive: true });
-fs.mkdirSync(LIB_GEN_VID, { recursive: true });
-fs.mkdirSync(LIB_CACHE, { recursive: true });
-fs.mkdirSync(LIB_CUSTOM_IMG, { recursive: true });
+const ART_IMG = path.resolve("artifacts/img");
+const ART_GEN_IMG = path.resolve("artifacts/gen_img");
+const ART_GEN_VID = path.resolve("artifacts/gen_vid");
+const ART_CACHE = path.resolve("artifacts/cache");
+const ART_CUSTOM_IMG = path.resolve("artifacts/custom_img");
+fs.mkdirSync(ART_IMG, { recursive: true });
+fs.mkdirSync(ART_GEN_IMG, { recursive: true });
+fs.mkdirSync(ART_GEN_VID, { recursive: true });
+fs.mkdirSync(ART_CACHE, { recursive: true });
+fs.mkdirSync(ART_CUSTOM_IMG, { recursive: true });
 
 // ── Discord Bot ─────────────────────────────────────────────────────────────
 
