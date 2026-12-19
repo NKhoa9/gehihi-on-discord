@@ -58,18 +58,22 @@
       </div>
     </header>
 
-    <nav class="tabs" id="nav-tabs">
-      <button class="tab active" data-tab="overview">Overview & Channels</button>
-      <button class="tab" data-tab="sections">Config Sections</button>
-      <button class="tab" data-tab="thinking">Thinking Effort</button>
-      <button class="tab" data-tab="models">Models & Routing</button>
-      <button class="tab" data-tab="keys">API Keys</button>
-      <button class="tab" data-tab="logging">Logging & Logs</button>
-      <button class="tab" data-tab="schedule">Scheduled Tasks</button>
-      <button class="tab" data-tab="danger">Danger Zone</button>
-    </nav>
+    <div class="layout">
+      <aside class="sidebar" id="sidebar">
+        <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="Collapse sidebar">☰</button>
+        <nav class="tabs" id="nav-tabs">
+          <button class="tab active" data-tab="overview"><span class="tab-label">Overview & Channels</span></button>
+          <button class="tab" data-tab="sections"><span class="tab-label">Config Sections</span></button>
+          <button class="tab" data-tab="thinking"><span class="tab-label">Thinking Effort</span></button>
+          <button class="tab" data-tab="models"><span class="tab-label">Models & Routing</span></button>
+          <button class="tab" data-tab="keys"><span class="tab-label">API Keys</span></button>
+          <button class="tab" data-tab="logging"><span class="tab-label">Logging & Logs</span></button>
+          <button class="tab" data-tab="schedule"><span class="tab-label">Scheduled Tasks</span></button>
+          <button class="tab" data-tab="danger"><span class="tab-label">Danger Zone</span></button>
+        </nav>
+      </aside>
 
-    <main class="content">
+      <main class="content">
       <!-- Tab: Overview -->
       <section id="tab-overview" class="tab-panel active">
         <div class="grid-cards" id="overview-cards"></div>
@@ -87,19 +91,6 @@
             <button type="submit" class="btn btn-danger">Disable Channel</button>
           </form>
           <div id="disabled-channels-list" class="chip-list"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>♻️ Reset All Settings</h2>
-              <p class="muted small">Globally reset selected bot settings to their defaults. API keys are not affected.</p>
-            </div>
-          </div>
-          <div id="reset-scopes-grid" class="toggle-grid"></div>
-          <div class="form-actions">
-            <button id="reset-selected-settings-btn" type="button" class="btn btn-danger">Reset Selected Settings</button>
-          </div>
         </div>
       </section>
 
@@ -560,6 +551,17 @@ gemini-3.5-flash
         <div class="card">
           <div class="card-header">
             <div>
+              <h2>🧭 Auto (Built-in Default)</h2>
+              <p class="muted small">Auto is the built-in default routing group stored in <code>settings/auto_routing.json</code>. It can only be edited here.</p>
+            </div>
+          </div>
+          <div id="auto-groups-list" class="stack"></div>
+          <div id="auto-editor-card" class="routing-editor hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
               <h2>⚠️ Danger Zone</h2>
               <p class="muted small">These actions reset settings to defaults. API keys are never affected. Use with caution.</p>
             </div>
@@ -607,7 +609,8 @@ gemini-3.5-flash
           </div>
         </div>
       </section>
-    </main>
+      </main>
+    </div>
   </div>
 
   <!-- Diff Confirmation Modal -->

@@ -605,7 +605,12 @@ function renderRoutingGroups() {
   const el = $("routing-groups-list");
   if (!el) return;
 
-  const entries = Object.entries(groups);
+  // Auto is the built-in default and is managed in the Danger Zone tab.
+  const entries = Object.entries(groups).filter(([name]) => name !== "auto");
+  if (entries.length === 0) {
+    el.innerHTML = `<span class="muted small">No custom routing groups yet. The built-in Auto group is managed in the Danger Zone tab.</span>`;
+    return;
+  }
   el.innerHTML = entries.map(([name, group]) => {
     const isAuto = name === "auto";
     const rules = Array.isArray(group.rules) ? group.rules : [];
@@ -669,6 +674,50 @@ function renderRoutingGroups() {
       } catch (err) { showToast(err.message, "error"); }
     };
   });
+}
+
+function renderAutoGroup() {
+  const el = $("auto-groups-list");
+  if (!el) return;
+  const group = state.app?.routingGroups?.auto;
+  if (!group) {
+    el.innerHTML = `<span class="muted small">Auto group not available.</span>`;
+    return;
+  }
+  const rules = Array.isArray(group.rules) ? group.rules : [];
+  el.innerHTML = `
+    <div class="pool-box">
+      <div class="pool-header">
+        <div>
+          <strong>auto</strong>
+          <span class="pill pill-muted">built-in • settings/auto_routing.json</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-secondary" data-edit-auto>Edit Auto</button>
+      </div>
+      <div class="muted small">${escapeHtml(group.description || "")}</div>
+      ${group.prompt ? `<details><summary class="small muted">Classifier prompt</summary><pre class="log-viewer" style="margin-top:.4rem">${escapeHtml(group.prompt)}</pre></details>` : ""}
+      <div class="pool-items">
+        ${rules.length === 0 ? `<span class="muted small">(no rules)</span>` : rules.map((rule, idx) => `
+          <div class="pool-item">
+            <span>
+              <strong>${idx + 1}. ${escapeHtml(rule.name)}</strong>
+              <br/>
+              <code>${escapeHtml((rule.models || []).join(" → "))}</code>
+              <span class="pill pill-muted">effort: ${escapeHtml(rule.thinkingEffort || "auto")}</span>
+              ${rule.useSearch ? `<span class="pill pill-muted">search</span>` : ""}
+            </span>
+          </div>
+        `).join("")}
+      </div>
+    </div>`;
+  const editBtn = el.querySelector("[data-edit-auto]");
+  if (editBtn) {
+    editBtn.onclick = () => {
+      state.routingEditor = cloneGroupForEditor("auto", group, false);
+      renderRoutingGroupsEditor();
+      $("auto-editor-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+  }
 }
 
 function blankRoutingRule() {
@@ -821,9 +870,20 @@ function syncRoutingEditorFromDom() {
 }
 
 function renderRoutingGroupsEditor() {
-  const card = $("routing-editor-card");
-  if (!card) return;
   const ed = state.routingEditor;
+  const autoCard = $("auto-editor-card");
+  const customCard = $("routing-editor-card");
+  const isAutoEdit = Boolean(ed && ed.originalName === "auto");
+  const card = isAutoEdit ? autoCard : customCard;
+
+  // Only one editor is visible at a time.
+  for (const other of [autoCard, customCard]) {
+    if (!other || other === card) continue;
+    other.classList.add("hidden");
+    other.innerHTML = "";
+  }
+
+  if (!card) return;
   if (!ed) {
     card.classList.add("hidden");
     card.innerHTML = "";
@@ -1091,7 +1151,7 @@ const RESET_SCOPE_INFO = {
 };
 
 function renderResetPanel() {
-  const grid = $("reset-scopes-grid");
+  const grid = $("danger-reset-scopes-grid");
   if (!grid) return;
   const scopes = state.app?.resetScopes || Object.keys(RESET_SCOPE_INFO);
   grid.innerHTML = scopes.map((scope) => {
@@ -1482,6 +1542,7 @@ function renderAll() {
   renderThinking();
   renderModels();
   renderRoutingGroups();
+  renderAutoGroup();
   renderRoutingGroupsEditor();
   renderGlobalRouting();
   renderChannelRouting();
@@ -1726,9 +1787,16 @@ function wireEvents() {
     };
   }
 
-  // Global reset settings panel
-  if ($("reset-selected-settings-btn")) {
-    $("reset-selected-settings-btn").onclick = async () => {
+  // Sidebar collapse/expand
+  if ($("sidebar-toggle")) {
+    $("sidebar-toggle").onclick = () => {
+      $("sidebar")?.classList.toggle("collapsed");
+    };
+  }
+
+  // Danger Zone reset panel
+  if ($("danger-reset-btn")) {
+    $("danger-reset-btn").onclick = async () => {
       const scopes = [...document.querySelectorAll("[data-reset-scope]")]
         .filter((cb) => cb.checked)
         .map((cb) => cb.dataset.resetScope);
@@ -1754,13 +1822,13 @@ function wireEvents() {
       btn.textContent = "Testing...";
       try {
         const res = await api("/api/models/test", { method: "POST", body: JSON.stringify({ model }) });
-        if (res.data.ok) {
+        if (res.ok) {
           showToast(`${model}: OK`, "success");
         } else {
-          const type = res.data.rateLimitType ? ` (${res.data.rateLimitType})` : "";
-          showToast(`${model}: ${res.data.error}${type}`, "error");
+          const type = res.rateLimitType ? ` (${res.rateLimitType})` : "";
+          showToast(`${model}: ${res.error}${type}`, "error");
         }
-        if (state.app) { state.app.routingRateLimits = res.data.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
+        if (state.app) { state.app.routingRateLimits = res.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
       } catch (err) { showToast(err.message, "error"); }
       finally { btn.disabled = false; btn.textContent = "Test Model"; }
     };
@@ -1777,11 +1845,11 @@ function wireEvents() {
       btn.textContent = `Testing ${models.length} models...`;
       try {
         const res = await api("/api/models/test-all", { method: "POST", body: JSON.stringify({ models }) });
-        const ok = res.data.results?.filter(r => r.ok).length || 0;
-        const limited = res.data.results?.filter(r => r.rateLimited).length || 0;
-        const failed = res.data.results?.filter(r => !r.ok && !r.rateLimited).length || 0;
+        const ok = res.results?.filter(r => r.ok).length || 0;
+        const limited = res.results?.filter(r => r.rateLimited).length || 0;
+        const failed = res.results?.filter(r => !r.ok && !r.rateLimited).length || 0;
         showToast(`Done: ${ok} OK, ${limited} rate-limited, ${failed} failed`, "info");
-        if (state.app) { state.app.routingRateLimits = res.data.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
+        if (state.app) { state.app.routingRateLimits = res.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
       } catch (err) { showToast(err.message, "error"); }
       finally { btn.disabled = false; btn.textContent = "Test All Models"; }
     };

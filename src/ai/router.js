@@ -6,7 +6,7 @@ import { getHistory, formatReactionsString } from "../core/history.js";
 import { getSavedImagesList } from "../media/images.js";
 import { buildMemoryBlock, getTempMemory, setTempMemory, resetTempMemoryCounter } from "../core/memory.js";
 import { buildGuildEmojisBlock } from "../core/emojis.js";
-import { AIProvider, GeminiProvider, createGeminiProvider } from "./provider.js";
+import { createGeminiProvider } from "./provider.js";
 import { getHardcodedApiKeys, getDonatedApiKeys } from "../core/keys.js";
 import { getTaskModels, resolveModelList, loadModelRegistry } from "./models.js";
 import { buildFeedbackBlock } from "../core/feedback.js";
@@ -227,94 +227,6 @@ export async function generateVideo(prompt) {
     }
   }
   return null;
-}
-
-export async function classifyPrompt(text) {
-  const res = await classifyAndRoutePrompt(text, { cfg: loadConfig(), needGroup: false, needEffort: false });
-  return res.taskType;
-}
-
-/**
- * Single lightweight Gemini decision call for task classification, routing group selection,
- * and thinking effort selection — keeps API quota usage minimal.
- * Now uses rule-based routing groups with evaluateRuleConditions.
- */
-export async function classifyAndRoutePrompt(
-  text,
-  { cfg = loadConfig(), routingGroups = null, needGroup = false, needEffort = false } = {}
-) {
-  const provider = getPrimaryProvider();
-  if (!provider) return { taskType: "NORMAL", groupName: null, effort: null };
-
-  const classifierModels = getTaskModels("CLASSIFIER", cfg);
-  if (!classifierModels || classifierModels.length === 0) {
-    return { taskType: "NORMAL", groupName: null, effort: null };
-  }
-
-  const { healthy, limited } = partitionModelsByRateLimit(classifierModels);
-  const candidates = healthy.length > 0 ? healthy : limited.map(l => l.model);
-
-  const snippet = String(text || "").replace(/\s+/g, " ").trim().substring(0, 350);
-  const groups = routingGroups || getRoutingGroups(cfg);
-  const groupNames = Object.keys(groups);
-
-  let prompt;
-  let maxOutputTokens = 12;
-
-  if ((needGroup && groupNames.length > 0) || needEffort) {
-    maxOutputTokens = 70;
-    const groupLines = groupNames
-      .map(name => `- ${name}: ${groups[name]?.description || "General"}`)
-      .join("\n");
-    prompt = `Route this user message using task type, routing group, and thinking effort.
-Tasks: SEARCH (up-to-date news/weather/real-time facts), THINKING (complex coding/math/logic/deep analysis), NORMAL (casual chat/basic Q&A).
-${groupNames.length > 0 ? `Routing groups:\n${groupLines}\n` : ""}Effort: low, medium, high.
-Reply ONLY valid compact JSON: {"task":"SEARCH|THINKING|NORMAL"${groupNames.length > 0 ? `,"group":"<group_name>"` : ""},"effort":"low|medium|high"}
-Message: "${snippet}"`;
-  } else {
-    prompt = `Classify the following user message into one of these categories:
-1: SEARCH (needs up-to-date info, news, weather, real-time facts)
-2: THINKING (complex math, coding, logic puzzles, deep reasoning)
-3: NORMAL (casual chat, general knowledge, basic questions)
-Reply with ONLY the number (1, 2, or 3).
-User message: "${snippet}"`;
-  }
-
-  for (const model of candidates) {
-    try {
-      recordModelRequest(model);
-      const reply = await provider.generateText(
-        model,
-        [{ role: "user", parts: [{ text: prompt }] }],
-        { maxOutputTokens, temperature: 0 }
-      );
-      recordModelSuccess(model);
-
-      if (maxOutputTokens > 12) {
-        const jsonMatch = reply.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          try {
-            const parsed = JSON.parse(jsonMatch[0]);
-            const rawTask = String(parsed.task || "").toUpperCase();
-            const taskType = ["SEARCH", "THINKING", "NORMAL"].includes(rawTask) ? rawTask : "NORMAL";
-            const rawGroup = String(parsed.group || "").toLowerCase();
-            const groupName = groups[rawGroup] ? rawGroup : null;
-            const rawEff = String(parsed.effort || "").toLowerCase();
-            const effort = ["low", "medium", "high"].includes(rawEff) ? rawEff : null;
-            return { taskType, groupName, effort };
-          } catch {}
-        }
-      }
-
-      if (reply.includes("1") || /\bSEARCH\b/i.test(reply)) return { taskType: "SEARCH", groupName: null, effort: "medium" };
-      if (reply.includes("2") || /\bTHINKING\b/i.test(reply)) return { taskType: "THINKING", groupName: null, effort: "high" };
-      return { taskType: "NORMAL", groupName: null, effort: "low" };
-    } catch (err) {
-      recordModelError(model, err);
-      logger.warn(`[Classifier] Failed on ${model}, trying next...`);
-    }
-  }
-  return { taskType: "NORMAL", groupName: null, effort: null };
 }
 
 /**

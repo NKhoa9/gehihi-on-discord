@@ -137,6 +137,93 @@ code {
   overflow-x: auto;
 }
 
+/* Layout with left sidebar */
+.layout {
+  display: flex;
+  flex: 1;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.sidebar {
+  width: 210px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 0.75rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  transition: width 0.15s ease;
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  max-height: 100vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.sidebar.collapsed {
+  width: 56px;
+  padding: 0.75rem 0.4rem;
+}
+
+.sidebar.collapsed .tab-label {
+  display: none;
+}
+
+.sidebar-toggle {
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 0.25rem 0.5rem;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.sidebar-toggle:hover {
+  color: var(--text);
+  border-color: var(--primary);
+}
+
+.sidebar .tabs {
+  flex-direction: column;
+  gap: 0.2rem;
+  background: transparent;
+  border: none;
+  padding: 0;
+  overflow: visible;
+}
+
+.sidebar .tab {
+  text-align: left;
+  border-bottom: none;
+  border-left: 2px solid transparent;
+  border-radius: 6px;
+  padding: 0.55rem 0.7rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+
+.sidebar .tab.active {
+  border-left-color: var(--primary);
+  background: rgba(88, 101, 242, 0.12);
+}
+
+@media (max-width: 640px) {
+  .sidebar {
+    width: 56px;
+    padding: 0.75rem 0.4rem;
+  }
+  .sidebar .tab-label {
+    display: none;
+  }
+}
+
 .tab {
   background: transparent;
   border: none;
@@ -166,6 +253,8 @@ code {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+  flex: 1;
+  min-width: 0;
 }
 
 .tab-panel {
