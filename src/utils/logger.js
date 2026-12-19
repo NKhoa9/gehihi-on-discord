@@ -1,7 +1,8 @@
 import fs from "fs";
+import path from "path";
 
-const CONFIG_FILE = "config.json";
-const LOGGING_CONFIG_FILE = "logging.json";
+const CONFIG_FILE = path.resolve("settings/config.json");
+const LOGGING_CONFIG_FILE = path.resolve("settings/logging.json");
 
 export const LOG_LEVELS = ["debug", "info", "warn", "error"];
 
@@ -22,7 +23,7 @@ export const LOG_CATEGORIES = [
 export const DEFAULT_LOGGING_CONFIG = {
   console: true,
   file: true,
-  log_file: "bot.log",
+  log_file: "logs/bot.log",
   max_file_size_mb: 10,
   raw_max_chars: 0,
   levels: {
@@ -128,6 +129,7 @@ export function setLoggingMasterEnabled(enabled) {
     }
   } catch {}
   cfg.logging = !!enabled;
+  fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), "utf-8");
   return cfg.logging;
 }
@@ -143,6 +145,7 @@ export function loadLoggingConfig() {
       return mergeWithDefaults(parsed);
     }
     const defaults = mergeWithDefaults();
+    fs.mkdirSync(path.dirname(LOGGING_CONFIG_FILE), { recursive: true });
     fs.writeFileSync(LOGGING_CONFIG_FILE, JSON.stringify(defaults, null, 2), "utf-8");
     return defaults;
   } catch {
@@ -157,6 +160,7 @@ export function loadLoggingConfig() {
  */
 export function saveLoggingConfig(nextConfig) {
   const merged = mergeWithDefaults(nextConfig);
+  fs.mkdirSync(path.dirname(LOGGING_CONFIG_FILE), { recursive: true });
   fs.writeFileSync(LOGGING_CONFIG_FILE, JSON.stringify(merged, null, 2), "utf-8");
   return merged;
 }
@@ -229,6 +233,8 @@ function writeEntry(level, categoryOverride, args) {
 
   if (logCfg.file) {
     try {
+      const logDir = path.dirname(logCfg.log_file);
+      if (logDir && logDir !== ".") fs.mkdirSync(logDir, { recursive: true });
       rotateLogFileIfNeeded(logCfg.log_file, logCfg.max_file_size_mb);
       fs.appendFileSync(logCfg.log_file, formatted + "\n");
     } catch {}
@@ -280,6 +286,8 @@ export const logger = {
    */
   clearLogFile: () => {
     const logCfg = loadLoggingConfig();
+    const logDir = path.dirname(logCfg.log_file);
+    if (logDir && logDir !== ".") fs.mkdirSync(logDir, { recursive: true });
     fs.writeFileSync(logCfg.log_file, "", "utf-8");
     return logCfg.log_file;
   },

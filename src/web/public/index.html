@@ -58,17 +58,22 @@
       </div>
     </header>
 
-    <nav class="tabs" id="nav-tabs">
-      <button class="tab active" data-tab="overview">Overview & Channels</button>
-      <button class="tab" data-tab="sections">Config Sections</button>
-      <button class="tab" data-tab="thinking">Thinking Effort</button>
-      <button class="tab" data-tab="models">Models & Routing</button>
-      <button class="tab" data-tab="logging">Logging & Logs</button>
-      <button class="tab" data-tab="schedule">Scheduled Tasks</button>
-      <button class="tab" data-tab="raw">Raw JSON</button>
-    </nav>
+    <div class="layout">
+      <aside class="sidebar" id="sidebar">
+        <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="Collapse sidebar">☰</button>
+        <nav class="tabs" id="nav-tabs">
+          <button class="tab active" data-tab="overview"><span class="tab-label">Overview & Channels</span></button>
+          <button class="tab" data-tab="sections"><span class="tab-label">Config Sections</span></button>
+          <button class="tab" data-tab="thinking"><span class="tab-label">Thinking Effort</span></button>
+          <button class="tab" data-tab="models"><span class="tab-label">Models & Routing</span></button>
+          <button class="tab" data-tab="keys"><span class="tab-label">API Keys</span></button>
+          <button class="tab" data-tab="logging"><span class="tab-label">Logging & Logs</span></button>
+          <button class="tab" data-tab="schedule"><span class="tab-label">Scheduled Tasks</span></button>
+          <button class="tab" data-tab="danger"><span class="tab-label">Danger Zone</span></button>
+        </nav>
+      </aside>
 
-    <main class="content">
+      <main class="content">
       <!-- Tab: Overview -->
       <section id="tab-overview" class="tab-panel active">
         <div class="grid-cards" id="overview-cards"></div>
@@ -77,7 +82,7 @@
           <div class="card-header">
             <div>
               <h2>🔇 Disabled AI Channels</h2>
-              <p class="muted small">Equivalent to <code>/disable_ai</code> and <code>/enable_ai</code></p>
+              <p class="muted small">Block AI auto-responses, greetings, and scheduled messages per channel</p>
             </div>
           </div>
           <form id="disable-channel-form" class="inline-form">
@@ -100,7 +105,7 @@
           <div class="card-header">
             <div>
               <h2>🧠 Thinking Effort & Display</h2>
-              <p class="muted small">Equivalent to <code>/thinking_mode</code>, <code>/thinking_set</code>, <code>/thinking_show</code>, and <code>/thinking_check</code></p>
+              <p class="muted small">Configure global/local reasoning effort and how thoughts appear in chat</p>
             </div>
           </div>
           <form id="thinking-global-form" class="form-grid">
@@ -146,7 +151,7 @@
             </div>
           </div>
           <form id="thinking-local-form" class="inline-form">
-            <input id="thinking-local-model" type="text" placeholder="Model name (e.g. gemini-3.8-flash)" required />
+            <input id="thinking-local-model" type="text" list="known-models-datalist" placeholder="Model name (e.g. gemini-3.8-flash)" required />
             <select id="thinking-local-effort">
               <option value="low">low</option>
               <option value="medium" selected>medium</option>
@@ -160,21 +165,130 @@
 
       <!-- Tab: Models & Routing -->
       <section id="tab-models" class="tab-panel hidden">
+        <datalist id="known-models-datalist"></datalist>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🌐 Google Models Catalog</h2>
+              <p class="muted small" id="google-models-status">Fetch available models from Google Gemini API to populate Add dropdowns.</p>
+            </div>
+            <div class="btn-group">
+              <span id="google-models-count" class="pill pill-muted">0 models</span>
+              <button id="fetch-google-models-btn" type="button" class="btn btn-sm btn-primary">🔄 Fetch Models from Google</button>
+              <button id="toggle-google-models-btn" type="button" class="btn btn-sm btn-secondary">Collapse</button>
+            </div>
+          </div>
+          <div id="google-models-error" class="alert alert-error hidden"></div>
+          <div id="google-models-content">
+            <div>
+              <strong class="small">Available Models (click to add/remove)</strong>
+              <div id="available-models-panel" class="chip-list catalog-panel"></div>
+            </div>
+            <div>
+              <strong class="small">Routing Groups (click to add/remove)</strong>
+              <div id="available-groups-panel" class="chip-list catalog-panel"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🌍 Global Default Routing</h2>
+              <p class="muted small">Model or routing group used by channels without their own override. Default is the Auto routing group.</p>
+            </div>
+            <span id="global-routing-status" class="pill pill-muted">Auto group</span>
+          </div>
+          <form id="global-routing-form" class="form-grid">
+            <label class="field">
+              <span>Mode</span>
+              <select id="global-routing-mode">
+                <option value="auto">auto (Auto routing group)</option>
+                <option value="group">routing group</option>
+                <option value="model">model</option>
+              </select>
+            </label>
+            <label class="field" id="global-routing-group-field">
+              <span>Routing Group</span>
+              <select id="global-routing-group"></select>
+            </label>
+            <label class="field hidden" id="global-routing-model-field">
+              <span>Model</span>
+              <input id="global-routing-model" type="text" list="known-models-datalist" placeholder="e.g. gemini-3.6-flash" />
+            </label>
+            <label class="field">
+              <span>Thinking Effort Override</span>
+              <select id="global-routing-effort">
+                <option value="">default (use route/model effort)</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </label>
+            <div class="form-actions full-span">
+              <button id="global-routing-reset-btn" type="button" class="btn btn-secondary">Reset to Auto</button>
+              <button type="submit" class="btn btn-primary">Save Global Routing</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>📡 Per-Channel Routing Overrides</h2>
+              <p class="muted small">Override the routing group/model and thinking effort for one channel. Reset to fall back to global defaults.</p>
+            </div>
+          </div>
+          <form id="channel-routing-form" class="form-grid">
+            <label class="field">
+              <span>Channel</span>
+              <select id="channel-routing-select" class="hidden"></select>
+              <input id="channel-routing-id" type="text" placeholder="Discord Channel ID" />
+            </label>
+            <label class="field">
+              <span>Mode</span>
+              <select id="channel-routing-mode">
+                <option value="default">default (use global)</option>
+                <option value="auto">auto</option>
+                <option value="group">routing group</option>
+                <option value="model">model</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Target (routing group or model)</span>
+              <input id="channel-routing-target" type="text" list="routing-target-datalist" placeholder="Routing group or model ID" />
+            </label>
+            <label class="field">
+              <span>Thinking Effort Override</span>
+              <select id="channel-routing-effort">
+                <option value="">default</option>
+                <option value="auto">auto</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </label>
+            <div class="form-actions full-span">
+              <button type="submit" class="btn btn-primary">Save Channel Routing</button>
+            </div>
+          </form>
+          <datalist id="routing-target-datalist"></datalist>
+          <div id="channel-routing-list" class="list-rows"></div>
+        </div>
+
         <div class="card">
           <div class="card-header">
             <div>
               <h2>⚖️ Model Comparison Mode</h2>
-              <p class="muted small">Equivalent to <code>/compare</code>, <code>/compare_add</code>, <code>/compare_remove</code></p>
+              <p class="muted small">Query multiple models side-by-side in Discord</p>
             </div>
             <label class="switch-inline">
               <input id="compare-enabled" type="checkbox" />
               <span>Enabled</span>
             </label>
           </div>
-          <form id="compare-add-form" class="inline-form">
-            <input id="compare-model-input" type="text" placeholder="Model name to add to comparison" />
-            <button type="submit" class="btn btn-primary">Add Model</button>
-          </form>
+          <div id="compare-add-picker"></div>
           <div id="compare-models-list" class="chip-list"></div>
         </div>
 
@@ -182,8 +296,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>🎯 Task Categories (<code>config.json</code>)</h2>
-                <p class="muted small">Equivalent to <code>/set_models</code>, <code>/model_*</code>, <code>/category_*</code></p>
+                <h2>🎯 Task Categories (<code>user_config.json</code>)</h2>
+                <p class="muted small">Assign model IDs or routing groups to task categories</p>
               </div>
             </div>
             <form id="create-category-form" class="inline-form">
@@ -192,19 +306,101 @@
             </form>
             <div id="task-categories-list" class="stack"></div>
           </div>
+        </div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>🧪 Model Availability Testing</h2>
+            <p class="muted small">Test individual models or bulk test multiple models for availability and rate limit status.</p>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>Test Single Model</span>
+            <input id="model-test-input" type="text" list="known-models-datalist" placeholder="e.g. gemini-3.8-flash" />
+            <button id="model-test-btn" type="button" class="btn btn-sm btn-primary">Test Model</button>
+          </label>
+          <label class="field full-span">
+            <span>Test Multiple Models (space/comma/newline separated)</span>
+            <textarea id="model-test-all-input" rows="3" placeholder="gemini-3.8-flash
+gemini-3.5-flash
+..."></textarea>
+            <button id="model-test-all-btn" type="button" class="btn btn-sm btn-secondary">Test All Models</button>
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🧭 Advanced Routing Groups</h2>
+              <p class="muted small">A routing group holds ordered rules; each rule maps to an ordered model list with fallback. Manage here (admin only). Auto is stored in <code>settings/auto_routing.json</code>; custom groups in <code>settings/routing_groups.json</code>.</p>
+            </div>
+            <div class="btn-group">
+              <button id="routing-probe-btn" type="button" class="btn btn-sm btn-secondary">🔍 Check Rate Limits</button>
+              <button id="new-routing-group-btn" type="button" class="btn btn-sm btn-primary">+ New Routing Group</button>
+            </div>
+          </div>
+          <div id="routing-groups-list" class="stack"></div>
+          <div id="routing-editor-card" class="routing-editor hidden"></div>
+        </div>
+      </section>
+
+      <!-- Tab: API Keys -->
+      <section id="tab-keys" class="tab-panel hidden">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔐 Hardcoded / Primary Keys</h2>
+                <p class="muted small">Primary <code>GEMINI_API_KEY</code> in <code>.env</code> and extra hardcoded fallback keys. Changes apply immediately.</p>
+              </div>
+            </div>
+            <form id="hardcoded-key-form" class="stack">
+              <div class="form-grid">
+                <label class="field">
+                  <span>Label (optional)</span>
+                  <input id="hardcoded-key-label" type="text" placeholder="e.g. Primary Key / Backup Key" />
+                </label>
+                <label class="field">
+                  <span>Gemini API Key</span>
+                  <input id="hardcoded-key-value" type="password" placeholder="AIza..." required />
+                </label>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Add Hardcoded Key</button>
+              </div>
+            </form>
+            <div id="hardcoded-keys-list" class="list-rows"></div>
+          </div>
 
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>📦 Series Pools (<code>models.json</code>)</h2>
-                <p class="muted small">Equivalent to <code>/series_*</code></p>
+                <h2>🤝 Donated Keys</h2>
+                <p class="muted small">Fallback keys stored in <code>artifacts/donated_keys.json</code> used when primary keys hit quota.</p>
               </div>
             </div>
-            <form id="create-series-form" class="inline-form">
-              <input id="new-series-name" type="text" placeholder="New series name (e.g. pro-series)" />
-              <button type="submit" class="btn btn-secondary">Create Series</button>
+            <form id="donated-key-form" class="stack">
+              <div class="form-grid">
+                <label class="field">
+                  <span>Username / Label (optional)</span>
+                  <input id="donated-key-username" type="text" placeholder="e.g. Alice" />
+                </label>
+                <label class="field">
+                  <span>User ID (optional)</span>
+                  <input id="donated-key-userid" type="text" placeholder="Discord User ID (auto if blank)" />
+                </label>
+                <label class="field full-span">
+                  <span>Gemini API Key</span>
+                  <input id="donated-key-value" type="password" placeholder="AIza..." required />
+                </label>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Add Donated Key</button>
+              </div>
             </form>
-            <div id="series-pools-list" class="stack"></div>
+            <div id="donated-keys-list" class="list-rows"></div>
           </div>
         </div>
       </section>
@@ -215,7 +411,7 @@
           <div class="card-header">
             <div>
               <h2>🪵 Logging Configuration</h2>
-              <p class="muted small">Equivalent to <code>/log_config</code></p>
+              <p class="muted small">Manage master switch, output targets, levels, and categories</p>
             </div>
             <div class="btn-group">
               <button id="log-reset-btn" class="btn btn-sm btn-secondary" type="button">Reset Defaults</button>
@@ -269,7 +465,7 @@
           <div class="card-header">
             <div>
               <h3>📜 Log Viewer</h3>
-              <p class="muted small" id="log-file-meta">bot.log</p>
+              <p class="muted small" id="log-file-meta">logs/bot.log</p>
             </div>
             <div class="inline-form compact">
               <select id="log-filter-level">
@@ -300,7 +496,7 @@
           <div class="card-header">
             <div>
               <h2>⏰ Add Scheduled Task</h2>
-              <p class="muted small">Equivalent to <code>/schedule_add</code></p>
+              <p class="muted small">Configure random-interval or daily UTC scheduled AI messages</p>
             </div>
           </div>
           <form id="schedule-add-form" class="form-grid">
@@ -350,12 +546,55 @@
         </div>
       </section>
 
-      <!-- Tab: Raw JSON -->
+      <!-- Tab: Danger Zone -->
+      <section id="tab-danger" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🧭 Auto (Built-in Default)</h2>
+              <p class="muted small">Auto is the built-in default routing group stored in <code>settings/auto_routing.json</code>. It can only be edited here.</p>
+            </div>
+          </div>
+          <div id="auto-groups-list" class="stack"></div>
+          <div id="auto-editor-card" class="routing-editor hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>⚠️ Danger Zone</h2>
+              <p class="muted small">These actions reset settings to defaults. API keys are never affected. Use with caution.</p>
+            </div>
+          </div>
+          <div id="danger-reset-scopes-grid" class="toggle-grid"></div>
+          <div class="form-actions">
+            <button id="danger-reset-btn" type="button" class="btn btn-danger">Reset Selected to Defaults</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Default Values Reference</h3>
+              <p class="muted small">What each scope resets to:</p>
+            </div>
+          </div>
+          <div class="stack">
+            <div class="alert alert-info"><strong>Config Sections:</strong> Restores all sections (Core, Memory, AI Thinking, Feedback/Logs/Voice) to their default values.</div>
+            <div class="alert alert-info"><strong>Models & Task Categories:</strong> Resets available models list and task categories (classifier, default, voice, image_gen, video_gen) to defaults.</div>
+            <div class="alert alert-info"><strong>Logging:</strong> Resets logging.json to default levels, categories, and log file path (logs/bot.log).</div>
+            <div class="alert alert-info"><strong>Channel Overrides:</strong> Clears all per-channel routing and thinking effort settings.</div>
+            <div class="alert alert-info"><strong>Global Routing:</strong> Resets to Auto: Free group with no effort override.</div>
+            <div class="alert alert-info"><strong>Routing Groups:</strong> Deletes all custom groups and restores Auto: Free to its default configuration.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Raw JSON (hidden) -->
       <section id="tab-raw" class="tab-panel hidden">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>📝 Raw <code>config.json</code> Editor</h2>
+              <h2>📝 Raw Configuration Editor</h2>
               <p class="muted small">Validated and diff-previewed before writing to disk.</p>
             </div>
             <div class="btn-group">
@@ -370,14 +609,15 @@
           </div>
         </div>
       </section>
-    </main>
+      </main>
+    </div>
   </div>
 
   <!-- Diff Confirmation Modal -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <h3 id="confirm-modal-title">Confirm Configuration Changes</h3>
-      <p class="muted small">Review the changes below before writing to <code>config.json</code>:</p>
+      <p class="muted small">Review the changes below before saving:</p>
       <div id="confirm-diff-list" class="diff-list"></div>
       <div class="modal-actions">
         <button id="confirm-cancel-btn" class="btn btn-ghost" type="button">Cancel</button>

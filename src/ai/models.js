@@ -1,25 +1,15 @@
 import fs from "fs";
 import path from "path";
+import { GoogleGenAI } from "@google/genai";
 import { logger } from "../utils/logger.js";
-import { loadConfig } from "../utils/config.js";
+import { loadConfig, saveConfig } from "../utils/config.js";
+import { getHardcodedApiKeys, getDonatedApiKeys } from "../core/keys.js";
 
-const MODELS_FILE = path.resolve("models.json");
+const MODELS_FILE = path.resolve("settings/models.json");
 
 export const DEFAULT_MODEL_REGISTRY = {
-  "flash-lite-series": [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite"
-  ],
-  "flash-series": [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-2.5-flash"
-  ],
   "gemma-series": [
-    "gemma-4-31b"
+    "gemma-4-31b-it"
   ],
   "live-series": [
     "gemini-3.8-live",
@@ -30,10 +20,18 @@ export const DEFAULT_MODEL_REGISTRY = {
 };
 
 /**
- * Saves the model registry to models.json.
+ * Saves the model registry to models.json while preserving reserved keys ("models", "routing_groups").
  */
 export function saveModelRegistry(registry) {
-  fs.writeFileSync(MODELS_FILE, JSON.stringify(registry, null, 2), "utf-8");
+  const existing = readModelsFile();
+  const merged = { ...registry };
+  for (const key of RESERVED_MODELS_KEYS) {
+    if (existing[key] !== undefined && merged[key] === undefined) {
+      merged[key] = existing[key];
+    }
+  }
+  fs.mkdirSync(path.dirname(MODELS_FILE), { recursive: true });
+  fs.writeFileSync(MODELS_FILE, JSON.stringify(merged, null, 2), "utf-8");
 }
 
 /**
@@ -106,7 +104,7 @@ export function deleteCustomSeries(seriesName) {
 }
 
 /**
- * Creates a new custom task category in config.json.
+ * Creates a new custom task category in user_config.json.
  */
 export function createTaskCategory(categoryName, initialItems = []) {
   const cleanName = (categoryName || "").trim().toLowerCase().replace(/\s+/g, "_");
@@ -123,13 +121,13 @@ export function createTaskCategory(categoryName, initialItems = []) {
     : [];
 
   cfg.models[cleanName] = items;
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   logger.log(`[Models] Created task category "${cleanName}" with ${items.length} item(s)`);
   return { success: true, name: cleanName, list: cfg.models[cleanName] };
 }
 
 /**
- * Deletes a task category from config.json.
+ * Deletes a task category from user_config.json.
  */
 export function deleteTaskCategory(categoryName) {
   const cleanName = (categoryName || "").trim().toLowerCase();
@@ -139,7 +137,7 @@ export function deleteTaskCategory(categoryName) {
   }
 
   delete cfg.models[cleanName];
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   logger.log(`[Models] Deleted task category "${cleanName}"`);
   return { success: true, name: cleanName };
 }
@@ -152,7 +150,7 @@ export function getAllSeriesNames(registry = loadModelRegistry()) {
 }
 
 /**
- * Returns all task category names in config.json.
+ * Returns all task category names in user_config.json.
  */
 export function getAllTaskCategories(cfg = loadConfig()) {
   return Object.keys(cfg.models || {});
@@ -224,7 +222,7 @@ export function moveModelInSeries(series, model, { direction, position }) {
 }
 
 /**
- * Adds an item (series or model) to a task category in config.json.
+ * Adds an item (series or model) to a task category in user_config.json.
  */
 export function addModelToTask(category, item, position = null) {
   const cfg = loadConfig();
@@ -242,12 +240,12 @@ export function addModelToTask(category, item, position = null) {
     cfg.models[category].push(item);
   }
 
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   return { success: true, list: cfg.models[category] };
 }
 
 /**
- * Removes an item from a task category in config.json.
+ * Removes an item from a task category in user_config.json.
  */
 export function removeModelFromTask(category, item) {
   const cfg = loadConfig();
@@ -261,12 +259,12 @@ export function removeModelFromTask(category, item) {
   }
 
   cfg.models[category].splice(idx, 1);
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   return { success: true, list: cfg.models[category] };
 }
 
 /**
- * Moves an item within a task category in config.json.
+ * Moves an item within a task category in user_config.json.
  */
 export function moveModelInTask(category, item, { direction, position }) {
   const cfg = loadConfig();
@@ -279,7 +277,7 @@ export function moveModelInTask(category, item, { direction, position }) {
     return { success: false, error: res.reason, list: cfg.models[category] };
   }
 
-  fs.writeFileSync("config.json", JSON.stringify(cfg, null, 2), "utf-8");
+  saveConfig(cfg);
   return {
     success: true,
     list: cfg.models[category],
@@ -293,22 +291,96 @@ export function moveModelInTask(category, item, { direction, position }) {
  * Loads the model registry (categories/series) from models.json.
  * Falls back to DEFAULT_MODEL_REGISTRY on error or missing file.
  */
-export function loadModelRegistry() {
+const RESERVED_MODELS_KEYS = new Set(["models", "routing_groups"]);
+
+function readModelsFile() {
   try {
     if (fs.existsSync(MODELS_FILE)) {
-      return JSON.parse(fs.readFileSync(MODELS_FILE, "utf-8"));
+      const parsed = JSON.parse(fs.readFileSync(MODELS_FILE, "utf-8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
     }
   } catch (err) {
     logger.warn("Failed to load models.json, using defaults:", err.message);
   }
-  return DEFAULT_MODEL_REGISTRY;
+  return {};
+}
+
+/**
+ * Legacy series registry view: returns only non-reserved keys (name -> model array).
+ * With the repurposed models.json, "models" and "routing_groups" are reserved lists.
+ */
+export function loadModelRegistry() {
+  const raw = readModelsFile();
+  const registry = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (RESERVED_MODELS_KEYS.has(key)) continue;
+    if (Array.isArray(value)) registry[key] = value;
+  }
+  return registry;
+}
+
+/** All models the admin has marked as available. */
+export function getAvailableModels() {
+  const raw = readModelsFile();
+  return Array.isArray(raw.models) ? raw.models.map(String) : [];
+}
+
+/** Routing group names the admin has marked as available. */
+export function getAvailableRoutingGroups() {
+  const raw = readModelsFile();
+  return Array.isArray(raw.routing_groups) ? raw.routing_groups.map(String) : [];
+}
+
+function writeModelsFile(next) {
+  fs.mkdirSync(path.dirname(MODELS_FILE), { recursive: true });
+  fs.writeFileSync(MODELS_FILE, JSON.stringify(next, null, 2), "utf-8");
+}
+
+/** Adds or removes a model from the available models list (toggle). */
+export function toggleAvailableModel(modelId) {
+  const clean = String(modelId || "").trim();
+  if (!clean) return { success: false, error: "Model ID is required." };
+  const raw = readModelsFile();
+  const list = Array.isArray(raw.models) ? raw.models.map(String) : [];
+  const idx = list.indexOf(clean);
+  let added;
+  if (idx === -1) {
+    list.push(clean);
+    added = true;
+  } else {
+    list.splice(idx, 1);
+    added = false;
+  }
+  raw.models = list;
+  writeModelsFile(raw);
+  return { success: true, added, models: list };
+}
+
+/** Adds or removes a routing group name from the available routing groups list (toggle). */
+export function toggleAvailableRoutingGroup(groupName) {
+  const clean = String(groupName || "").trim();
+  if (!clean) return { success: false, error: "Routing group name is required." };
+  const raw = readModelsFile();
+  const list = Array.isArray(raw.routing_groups) ? raw.routing_groups.map(String) : [];
+  const idx = list.indexOf(clean);
+  let added;
+  if (idx === -1) {
+    list.push(clean);
+    added = true;
+  } else {
+    list.splice(idx, 1);
+    added = false;
+  }
+  raw.routing_groups = list;
+  writeModelsFile(raw);
+  return { success: true, added, routing_groups: list };
 }
 
 /**
  * Resolves an array containing category/series names or concrete model names
  * into a flat, deduplicated list of concrete model names.
  *
- * @param {string[]} list - e.g. ["flash-lite-series", "gemma-series"] or ["gemini-3.5-flash-lite"]
+ * @param {string[]} list - e.g. ["gemini-4-series", "gemma-series"] or ["gemini-3.5-flash-lite"]
  * @param {Record<string, string[]>} [registry] - Optional custom registry
  * @returns {string[]} Concrete model names in priority order
  */
@@ -335,44 +407,38 @@ export function resolveModelList(list, registry = loadModelRegistry()) {
 
 /**
  * Resolves active models for a specific bot task.
- * Note: CLASSIFIER is always gemini flash-lite!
  *
- * @param {"CLASSIFIER"|"SEARCH"|"THINKING"|"NORMAL"|"LIVE"|"IMAGE_GEN"|"VIDEO_GEN"} taskType
+ * @param {"NORMAL"|"VOICE"|"IMAGE_GEN"|"VIDEO_GEN"} taskType
  * @param {object} [cfg] - Current config object from loadConfig()
  * @param {Record<string, string[]>} [registry] - Model registry from loadModelRegistry()
  * @returns {string[]} List of concrete model names
  */
 export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModelRegistry()) {
-  const modelMode = cfg.model_mode || "flash-lite";
   const modelsCfg = cfg.models || {};
   const upperTask = (taskType || "NORMAL").toUpperCase();
   const lowerTask = (taskType || "normal").toLowerCase();
 
   switch (upperTask) {
-    case "CLASSIFIER":
-      // Classifier is ALWAYS gemini flash-lite (lightweight and fast)
-      return resolveModelList(modelsCfg.classifier || ["flash-lite-series"], registry);
-
     case "SEARCH":
-      return resolveModelList(modelsCfg.search || ["flash-lite-series", "flash-series"], registry);
+      return resolveModelList(modelsCfg.search || modelsCfg.default || [], registry);
 
     case "THINKING":
-      return resolveModelList(modelsCfg.thinking || ["flash-series"], registry);
+      return resolveModelList(modelsCfg.thinking || modelsCfg.default || [], registry);
 
+    // Live/voice models are configured in the "voice" task category, kept
+    // fully separate from text routing groups.
+    case "VOICE":
     case "LIVE":
-      return resolveModelList(modelsCfg.live || ["live-series"], registry);
+      return resolveModelList(modelsCfg.voice || modelsCfg.live || [], registry);
 
     case "IMAGE_GEN":
-      return resolveModelList(modelsCfg.image_gen || ["image-gen-series"], registry);
+      return resolveModelList(modelsCfg.image_gen || [], registry);
 
     case "VIDEO_GEN":
-      return resolveModelList(modelsCfg.video_gen || ["video-gen-series"], registry);
+      return resolveModelList(modelsCfg.video_gen || [], registry);
 
     case "NORMAL":
-      if (modelMode === "flash") {
-        return resolveModelList(modelsCfg.default_flash || modelsCfg.thinking || ["flash-series"], registry);
-      }
-      return resolveModelList(modelsCfg.default || ["flash-lite-series", "gemma-series"], registry);
+      return resolveModelList(modelsCfg.default || [], registry);
 
     default:
       // Custom task category from config.models
@@ -383,9 +449,81 @@ export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModel
       if (registry[lowerTask]) {
         return resolveModelList([lowerTask], registry);
       }
-      if (modelMode === "flash") {
-        return resolveModelList(modelsCfg.default_flash || modelsCfg.thinking || ["flash-series"], registry);
-      }
-      return resolveModelList(modelsCfg.default || ["flash-lite-series", "gemma-series"], registry);
+      return resolveModelList(modelsCfg.default || [], registry);
   }
+}
+
+let googleModelsCache = {
+  models: [],
+  fetchedAt: null,
+  error: null,
+};
+
+export function getCachedGoogleModels() {
+  return {
+    models: [...googleModelsCache.models],
+    fetchedAt: googleModelsCache.fetchedAt,
+    error: googleModelsCache.error,
+  };
+}
+
+/**
+ * Fetches available models from the Google Gemini API using configured keys.
+ * Caches results in memory for fast UI access.
+ */
+export async function fetchGoogleModels({ force = false } = {}) {
+  if (!force && googleModelsCache.models.length > 0) {
+    return getCachedGoogleModels();
+  }
+
+  const keys = [...new Set([...getHardcodedApiKeys(), ...getDonatedApiKeys()].filter(Boolean))];
+  if (keys.length === 0) {
+    googleModelsCache = {
+      models: googleModelsCache.models,
+      fetchedAt: googleModelsCache.fetchedAt,
+      error: "No Gemini API key configured. Add a key in the API Keys tab first.",
+    };
+    return getCachedGoogleModels();
+  }
+
+  let lastError = "Failed to fetch models from Google.";
+  for (const apiKey of keys) {
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const pager = await ai.models.list({ config: { pageSize: 100 } });
+      const fetched = [];
+      for await (const m of pager) {
+        const rawName = m.name || "";
+        const id = rawName.replace(/^models\//, "").trim();
+        if (!id) continue;
+        fetched.push({
+          id,
+          name: rawName,
+          displayName: m.displayName || id,
+          description: m.description || "",
+          supportedActions: Array.isArray(m.supportedActions) ? m.supportedActions : [],
+          inputTokenLimit: m.inputTokenLimit ?? null,
+          outputTokenLimit: m.outputTokenLimit ?? null,
+        });
+      }
+      fetched.sort((a, b) => a.id.localeCompare(b.id));
+      googleModelsCache = {
+        models: fetched,
+        fetchedAt: new Date().toISOString(),
+        error: null,
+      };
+      logger.log(`[Models] Fetched ${fetched.length} model(s) from Google API.`);
+      return getCachedGoogleModels();
+    } catch (err) {
+      lastError = err?.message || String(err);
+      logger.warn("[Models] Google models fetch failed on key:", lastError);
+    }
+  }
+
+  googleModelsCache = {
+    models: googleModelsCache.models,
+    fetchedAt: googleModelsCache.fetchedAt,
+    error: lastError,
+  };
+  return getCachedGoogleModels();
 }
