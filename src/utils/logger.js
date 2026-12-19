@@ -23,7 +23,7 @@ export const LOG_CATEGORIES = [
 export const DEFAULT_LOGGING_CONFIG = {
   console: true,
   file: true,
-  log_file: "data/bot.log",
+  log_file: "logs/bot.log",
   max_file_size_mb: 10,
   raw_max_chars: 0,
   levels: {

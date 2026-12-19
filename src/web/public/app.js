@@ -1298,18 +1298,22 @@ function renderKeys() {
 
 async function fetchGoogleModelsFromServer({ silent = false } = {}) {
   const btn = $("fetch-google-models-btn");
+  const toggleBtn = $("toggle-google-models-btn");
+  const content = $("google-models-content");
   if (btn) btn.disabled = true;
   try {
     const res = await api("/api/models/google/fetch", { method: "POST", body: JSON.stringify({}) });
     if (state.app) {
       state.app.googleModels = res.googleModels;
       renderModels();
-  renderRoutingGroups();
+      renderRoutingGroups();
     }
     if (!silent) {
       const count = res.googleModels?.models?.length || 0;
-      showToast(`Fetched ${count} model(s) from Google.`, "success");
+      showToast("Fetched " + count + " model(s) from Google.", "success");
     }
+    if (content) content.classList.remove("hidden");
+    if (toggleBtn) toggleBtn.textContent = "Collapse";
   } catch (err) {
     if (err.data?.googleModels && state.app) {
       state.app.googleModels = err.data.googleModels;
@@ -1318,6 +1322,19 @@ async function fetchGoogleModelsFromServer({ silent = false } = {}) {
     if (!silent) showToast(err.message, "error");
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+function toggleGoogleModelsPanel() {
+  const content = $("google-models-content");
+  const toggleBtn = $("toggle-google-models-btn");
+  if (!content || !toggleBtn) return;
+  if (content.classList.contains("hidden")) {
+    content.classList.remove("hidden");
+    toggleBtn.textContent = "Collapse";
+  } else {
+    content.classList.add("hidden");
+    toggleBtn.textContent = "Expand";
   }
 }
 
@@ -1619,6 +1636,9 @@ function wireEvents() {
   // Models & Compare
   document.addEventListener("click", () => closeAllAddDropdowns());
   $("fetch-google-models-btn").onclick = () => fetchGoogleModelsFromServer({ silent: false });
+  if ($("toggle-google-models-btn")) {
+    $("toggle-google-models-btn").onclick = toggleGoogleModelsPanel;
+  }
   $("compare-enabled").onchange = () => updateCompare({ enabled: $("compare-enabled").checked });
   $("create-category-form").onsubmit = async (e) => {
     e.preventDefault();
@@ -1720,6 +1740,50 @@ function wireEvents() {
         showToast("Selected settings reset to defaults.", "success");
         await loadState();
       } catch (err) { showToast(err.message, "error"); }
+    };
+  }
+
+  // Model availability testing
+  if ($("model-test-btn")) {
+    $("model-test-btn").onclick = async () => {
+      const btn = $("model-test-btn");
+      const modelInput = $("model-test-input");
+      const model = modelInput?.value?.trim();
+      if (!model) { showToast("Enter a model ID to test.", "error"); return; }
+      btn.disabled = true;
+      btn.textContent = "Testing...";
+      try {
+        const res = await api("/api/models/test", { method: "POST", body: JSON.stringify({ model }) });
+        if (res.data.ok) {
+          showToast(`${model}: OK`, "success");
+        } else {
+          const type = res.data.rateLimitType ? ` (${res.data.rateLimitType})` : "";
+          showToast(`${model}: ${res.data.error}${type}`, "error");
+        }
+        if (state.app) { state.app.routingRateLimits = res.data.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
+      } catch (err) { showToast(err.message, "error"); }
+      finally { btn.disabled = false; btn.textContent = "Test Model"; }
+    };
+  }
+
+  // Test multiple models
+  if ($("model-test-all-btn")) {
+    $("model-test-all-btn").onclick = async () => {
+      const btn = $("model-test-all-btn");
+      const textarea = $("model-test-all-input");
+      const models = (textarea?.value || "").split(/\\s+/).filter(Boolean);
+      if (models.length === 0) { showToast("Enter model IDs (space/comma/newline separated).", "error"); return; }
+      btn.disabled = true;
+      btn.textContent = `Testing ${models.length} models...`;
+      try {
+        const res = await api("/api/models/test-all", { method: "POST", body: JSON.stringify({ models }) });
+        const ok = res.data.results?.filter(r => r.ok).length || 0;
+        const limited = res.data.results?.filter(r => r.rateLimited).length || 0;
+        const failed = res.data.results?.filter(r => !r.ok && !r.rateLimited).length || 0;
+        showToast(`Done: ${ok} OK, ${limited} rate-limited, ${failed} failed`, "info");
+        if (state.app) { state.app.routingRateLimits = res.data.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
+      } catch (err) { showToast(err.message, "error"); }
+      finally { btn.disabled = false; btn.textContent = "Test All Models"; }
     };
   }
 

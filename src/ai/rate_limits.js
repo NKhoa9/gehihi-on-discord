@@ -222,3 +222,42 @@ export async function probeModelsAvailability(models, { maxModels = 8 } = {}) {
 
   return { probed: true, results };
 }
+
+/**
+ * Test a single model's availability.
+ * Returns { model, ok, rateLimited, retryAt, error }
+ */
+export async function testModelAvailability(model) {
+  const keys = [...new Set([...getHardcodedApiKeys(), ...getDonatedApiKeys()].filter(Boolean))];
+  if (keys.length === 0) {
+    return { model, ok: false, rateLimited: false, error: "No Gemini API key configured." };
+  }
+
+  const ai = new GoogleGenAI({ apiKey: keys[0] });
+  try {
+    await ai.models.countTokens({
+      model,
+      contents: [{ role: "user", parts: [{ text: "ok" }] }],
+    });
+    recordModelSuccess(model);
+    return { model, ok: true, rateLimited: false, error: null };
+  } catch (err) {
+    const info = recordModelError(model, err);
+    return {
+      model,
+      ok: false,
+      rateLimited: info.isRateLimit,
+      retryAt: info.retryAt,
+      error: String(err?.message || err).substring(0, 140),
+    };
+  }
+}
+
+/**
+ * Categorize rate limit errors by type.
+ * Returns: "quota_exhausted" | "high_demand" | "unknown"
+ */
+export function categorizeRateLimit(err) {
+  if (!isRateLimitError(err)) return "unknown";
+  return isQuotaExhaustedError(err) ? "quota_exhausted" : "high_demand";
+}

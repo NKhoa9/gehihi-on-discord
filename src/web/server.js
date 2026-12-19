@@ -74,7 +74,7 @@ import {
   setClassifierPrompt,
 } from "../core/routing.js";
 import { resetSettings, RESET_SCOPE_KEYS } from "../core/reset_settings.js";
-import { getRateLimitSnapshot, probeModelsAvailability } from "../ai/rate_limits.js";
+import { getRateLimitSnapshot, probeModelsAvailability, testModelAvailability, categorizeRateLimit } from "../ai/rate_limits.js";
 import {
   initWebAuth,
   getAuthenticatedUser,
@@ -705,6 +705,38 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
           const result = await probeModelsAvailability(models, { maxModels: Number(body.maxModels) || 8 });
           return sendJson(res, 200, {
             ...result,
+            rateLimits: getRateLimitSnapshot(models),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/models/test") {
+          const body = await readJsonBody(req);
+          const model = String(body.model || "").trim();
+          if (!model) return sendJson(res, 400, { error: "Model ID is required." });
+          const result = await testModelAvailability(model);
+          if (result.rateLimited) {
+            result.rateLimitType = categorizeRateLimit({ message: result.error });
+          }
+          return sendJson(res, 200, {
+            ...result,
+            rateLimits: getRateLimitSnapshot([model]),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/models/test-all") {
+          const body = await readJsonBody(req);
+          const models = Array.isArray(body.models) ? body.models.filter(Boolean) : [];
+          if (models.length === 0) return sendJson(res, 400, { error: "At least one model ID is required." });
+          const results = [];
+          for (const model of models) {
+            const result = await testModelAvailability(model);
+            if (result.rateLimited) {
+              result.rateLimitType = categorizeRateLimit({ message: result.error });
+            }
+            results.push(result);
+          }
+          return sendJson(res, 200, {
+            results,
             rateLimits: getRateLimitSnapshot(models),
           });
         }

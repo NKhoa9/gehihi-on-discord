@@ -24,7 +24,7 @@ reply with only one of those numbers above`;
  */
 export const DEFAULT_AUTO_ROUTING = {
   name: "auto",
-  description: "Auto routing - Gemini picks the best rule for each message",
+  description: "Auto: Free - Gemini picks the best rule for each message (free tier)",
   prompt: AUTO_GROUP_PROMPT,
   rules: [
     {

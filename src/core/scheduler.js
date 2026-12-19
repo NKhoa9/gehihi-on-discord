@@ -1,18 +1,20 @@
 import fs from "fs";
-import { loadConfig, saveConfig } from "../utils/config.js";
+import path from "path";
 import { logger } from "../utils/logger.js";
+
+const SCHEDULED_TASKS_FILE = path.resolve("settings/scheduled_tasks.json");
 
 /**
  * Scheduled Tasks Module
  * 
- * Tasks are stored in settings/user_config.json under "scheduled_tasks" as an array:
+ * Tasks are stored in settings/scheduled_tasks.json as an array:
  * [
  *   {
  *     "id": "abc123",
  *     "channel_id": "123456789",
  *     "guild_id": "987654321",
  *     "prompt": "Send a motivational message",
- *     "cron": "random",          // "random" or cron-like schedule spec
+ *     "type": "random",          // "random" or "daily"
  *     "interval_min": 60,        // min minutes between messages (for random)
  *     "interval_max": 480,       // max minutes between messages (for random)
  *     "fixed_hour": null,        // for daily at specific hour (0-23, UTC)
@@ -26,21 +28,35 @@ import { logger } from "../utils/logger.js";
 
 const activeTimers = new Map(); // task.id -> timeout handle
 
+function readTasksFile() {
+  try {
+    if (fs.existsSync(SCHEDULED_TASKS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SCHEDULED_TASKS_FILE, "utf-8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (err) {
+    logger.warn("[Scheduler] Failed to load scheduled_tasks.json:", err.message);
+  }
+  return [];
+}
+
+function writeTasksFile(tasks) {
+  fs.mkdirSync(path.dirname(SCHEDULED_TASKS_FILE), { recursive: true });
+  fs.writeFileSync(SCHEDULED_TASKS_FILE, JSON.stringify(tasks, null, 2), "utf-8");
+}
+
 /**
- * Load all scheduled tasks from config.
+ * Load all scheduled tasks from file.
  */
-export function getScheduledTasks(cfg = loadConfig()) {
-  return cfg.scheduled_tasks || [];
+export function getScheduledTasks() {
+  return readTasksFile();
 }
 
 /**
  * Add a new scheduled task.
  */
 export function addScheduledTask({ channelId, guildId, prompt, type = "random", intervalMin = 60, intervalMax = 480, fixedHour = null, fixedMinute = null, createdBy }) {
-  const cfg = loadConfig();
-  if (!Array.isArray(cfg.scheduled_tasks)) {
-    cfg.scheduled_tasks = [];
-  }
+  const tasks = readTasksFile();
 
   const id = Math.random().toString(36).substring(2, 8);
   const task = {
@@ -58,8 +74,8 @@ export function addScheduledTask({ channelId, guildId, prompt, type = "random", 
     created_at: new Date().toISOString(),
   };
 
-  cfg.scheduled_tasks.push(task);
-  saveConfig(cfg);
+  tasks.push(task);
+  writeTasksFile(tasks);
   logger.log(`[Scheduler] Created task ${id} for channel ${channelId} (${type})`);
   return task;
 }
@@ -68,14 +84,13 @@ export function addScheduledTask({ channelId, guildId, prompt, type = "random", 
  * Remove a scheduled task by ID.
  */
 export function removeScheduledTask(taskId) {
-  const cfg = loadConfig();
-  if (!Array.isArray(cfg.scheduled_tasks)) return { success: false, error: "no_tasks" };
+  const tasks = readTasksFile();
 
-  const idx = cfg.scheduled_tasks.findIndex(t => t.id === taskId);
+  const idx = tasks.findIndex(t => t.id === taskId);
   if (idx === -1) return { success: false, error: "not_found" };
 
-  const removed = cfg.scheduled_tasks.splice(idx, 1)[0];
-  saveConfig(cfg);
+  const removed = tasks.splice(idx, 1)[0];
+  writeTasksFile(tasks);
 
   // Clear any active timer
   if (activeTimers.has(taskId)) {
@@ -91,14 +106,13 @@ export function removeScheduledTask(taskId) {
  * Toggle a scheduled task enabled/disabled.
  */
 export function toggleScheduledTask(taskId) {
-  const cfg = loadConfig();
-  if (!Array.isArray(cfg.scheduled_tasks)) return { success: false, error: "no_tasks" };
+  const tasks = readTasksFile();
 
-  const task = cfg.scheduled_tasks.find(t => t.id === taskId);
+  const task = tasks.find(t => t.id === taskId);
   if (!task) return { success: false, error: "not_found" };
 
   task.enabled = !task.enabled;
-  saveConfig(cfg);
+  writeTasksFile(tasks);
 
   if (!task.enabled && activeTimers.has(taskId)) {
     clearTimeout(activeTimers.get(taskId));

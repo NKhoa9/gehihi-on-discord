@@ -1,4 +1,5 @@
 .env
 node_modules/
-data/
-lib/
+logs/
+settings/scheduled_tasks.json
+artifacts/

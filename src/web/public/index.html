@@ -66,7 +66,7 @@
       <button class="tab" data-tab="keys">API Keys</button>
       <button class="tab" data-tab="logging">Logging & Logs</button>
       <button class="tab" data-tab="schedule">Scheduled Tasks</button>
-      <button class="tab" data-tab="raw">Raw JSON</button>
+      <button class="tab" data-tab="danger">Danger Zone</button>
     </nav>
 
     <main class="content">
@@ -185,16 +185,19 @@
             <div class="btn-group">
               <span id="google-models-count" class="pill pill-muted">0 models</span>
               <button id="fetch-google-models-btn" type="button" class="btn btn-sm btn-primary">🔄 Fetch Models from Google</button>
+              <button id="toggle-google-models-btn" type="button" class="btn btn-sm btn-secondary">Collapse</button>
             </div>
           </div>
           <div id="google-models-error" class="alert alert-error hidden"></div>
-          <div>
-            <strong class="small">Available Models (click to add/remove)</strong>
-            <div id="available-models-panel" class="chip-list catalog-panel"></div>
-          </div>
-          <div>
-            <strong class="small">Routing Groups (click to add/remove)</strong>
-            <div id="available-groups-panel" class="chip-list catalog-panel"></div>
+          <div id="google-models-content">
+            <div>
+              <strong class="small">Available Models (click to add/remove)</strong>
+              <div id="available-models-panel" class="chip-list catalog-panel"></div>
+            </div>
+            <div>
+              <strong class="small">Routing Groups (click to add/remove)</strong>
+              <div id="available-groups-panel" class="chip-list catalog-panel"></div>
+            </div>
           </div>
         </div>
 
@@ -313,6 +316,29 @@
             <div id="task-categories-list" class="stack"></div>
           </div>
         </div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>🧪 Model Availability Testing</h2>
+            <p class="muted small">Test individual models or bulk test multiple models for availability and rate limit status.</p>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>Test Single Model</span>
+            <input id="model-test-input" type="text" list="known-models-datalist" placeholder="e.g. gemini-3.8-flash" />
+            <button id="model-test-btn" type="button" class="btn btn-sm btn-primary">Test Model</button>
+          </label>
+          <label class="field full-span">
+            <span>Test Multiple Models (space/comma/newline separated)</span>
+            <textarea id="model-test-all-input" rows="3" placeholder="gemini-3.8-flash
+gemini-3.5-flash
+..."></textarea>
+            <button id="model-test-all-btn" type="button" class="btn btn-sm btn-secondary">Test All Models</button>
+          </label>
+        </div>
+      </div>
+
       <div class="card">
           <div class="card-header">
             <div>
@@ -448,7 +474,7 @@
           <div class="card-header">
             <div>
               <h3>📜 Log Viewer</h3>
-              <p class="muted small" id="log-file-meta">data/bot.log</p>
+              <p class="muted small" id="log-file-meta">logs/bot.log</p>
             </div>
             <div class="inline-form compact">
               <select id="log-filter-level">
@@ -529,7 +555,39 @@
         </div>
       </section>
 
-      <!-- Tab: Raw JSON -->
+      <!-- Tab: Danger Zone -->
+      <section id="tab-danger" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>⚠️ Danger Zone</h2>
+              <p class="muted small">These actions reset settings to defaults. API keys are never affected. Use with caution.</p>
+            </div>
+          </div>
+          <div id="danger-reset-scopes-grid" class="toggle-grid"></div>
+          <div class="form-actions">
+            <button id="danger-reset-btn" type="button" class="btn btn-danger">Reset Selected to Defaults</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Default Values Reference</h3>
+              <p class="muted small">What each scope resets to:</p>
+            </div>
+          </div>
+          <div class="stack">
+            <div class="alert alert-info"><strong>Config Sections:</strong> Restores all sections (Core, Memory, AI Thinking, Feedback/Logs/Voice) to their default values.</div>
+            <div class="alert alert-info"><strong>Models & Task Categories:</strong> Resets available models list and task categories (classifier, default, voice, image_gen, video_gen) to defaults.</div>
+            <div class="alert alert-info"><strong>Logging:</strong> Resets logging.json to default levels, categories, and log file path (logs/bot.log).</div>
+            <div class="alert alert-info"><strong>Channel Overrides:</strong> Clears all per-channel routing and thinking effort settings.</div>
+            <div class="alert alert-info"><strong>Global Routing:</strong> Resets to Auto: Free group with no effort override.</div>
+            <div class="alert alert-info"><strong>Routing Groups:</strong> Deletes all custom groups and restores Auto: Free to its default configuration.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Raw JSON (hidden) -->
       <section id="tab-raw" class="tab-panel hidden">
         <div class="card">
           <div class="card-header">

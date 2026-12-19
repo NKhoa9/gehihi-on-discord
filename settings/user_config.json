@@ -19,17 +19,7 @@
       "gemini-3.5-flash",
       "gemma-4-31b-it"
     ],
-    "thinking": [
-      "gemini-3.8-flash",
-      "gemini-3.6-flash",
-      "gemini-3.5-flash"
-    ],
-    "search": [
-      "gemini-2.5-flash",
-      "gemini-3.5-flash",
-      "gemma-4-31b-it"
-    ],
-    "live": [
+    "voice": [
       "gemini-3.8-live",
       "gemini-3.1-flash-live-preview"
     ],
@@ -43,38 +33,10 @@
   "greet_new_members": true,
   "feedback_system": true,
   "disabled_channels": [],
-  "scheduled_tasks": [],
   "channel_settings": {},
-  "routing_groups": {
-    "fast": {
-      "criteria": "Casual chat, greetings, short simple questions, lightweight replies",
-      "models": [
-        "default"
-      ],
-      "default_effort": "low",
-      "task_types": [
-        "NORMAL"
-      ]
-    },
-    "reasoning": {
-      "criteria": "Complex coding, debugging, math, logic puzzles, architecture, deep analysis",
-      "models": [
-        "thinking"
-      ],
-      "default_effort": "high",
-      "task_types": [
-        "THINKING"
-      ]
-    },
-    "research": {
-      "criteria": "Up-to-date news, weather, live facts, web search queries",
-      "models": [
-        "search"
-      ],
-      "default_effort": "medium",
-      "task_types": [
-        "SEARCH"
-      ]
-    }
+  "global_routing": {
+    "mode": "auto",
+    "target": null,
+    "thinking_effort": null
   }
 }
