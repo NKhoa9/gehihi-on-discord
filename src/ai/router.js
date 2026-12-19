@@ -402,7 +402,7 @@ export async function generateReply(channelId, userText, guildId = null, guild =
     // 2. Check if user specified [<CUSTOM_CATEGORY_OR_GROUP>]
     let customMatch = null;
     for (const catName of Object.keys(allCategories)) {
-      if (["default", "search", "thinking", "live", "image_gen", "video_gen"].includes(catName)) continue;
+      if (["default", "search", "thinking", "live", "voice", "image_gen", "video_gen"].includes(catName)) continue;
       const regex = new RegExp(`\\[${catName}\\]`, "i");
       if (regex.test(userText)) {
         customMatch = catName;

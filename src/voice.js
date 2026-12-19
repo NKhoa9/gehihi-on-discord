@@ -28,7 +28,7 @@ export async function joinAndStartLive(interaction, logger, modelIndex = 0, isRe
   const geminiLiveUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey}`;
 
   const config = loadConfig();
-  const MODELS_LIVE = getTaskModels("LIVE", config);
+  const MODELS_LIVE = getTaskModels("VOICE", config);
   const SILENCE_DURATION = config.silence_duration_ms ?? 300;
   const VOICE_NAME = config.voice_name || "Aoede";
 

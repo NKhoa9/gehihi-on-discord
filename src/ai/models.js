@@ -401,7 +401,7 @@ export function resolveModelList(list, registry = loadModelRegistry()) {
 /**
  * Resolves active models for a specific bot task.
  *
- * @param {"NORMAL"|"LIVE"|"IMAGE_GEN"|"VIDEO_GEN"} taskType
+ * @param {"NORMAL"|"VOICE"|"IMAGE_GEN"|"VIDEO_GEN"} taskType
  * @param {object} [cfg] - Current config object from loadConfig()
  * @param {Record<string, string[]>} [registry] - Model registry from loadModelRegistry()
  * @returns {string[]} List of concrete model names
@@ -418,8 +418,11 @@ export function getTaskModels(taskType, cfg = loadConfig(), registry = loadModel
     case "THINKING":
       return resolveModelList(modelsCfg.thinking || modelsCfg.default || [], registry);
 
+    // Live/voice models are configured in the "voice" task category, kept
+    // fully separate from text routing groups.
+    case "VOICE":
     case "LIVE":
-      return resolveModelList(modelsCfg.live || [], registry);
+      return resolveModelList(modelsCfg.voice || modelsCfg.live || [], registry);
 
     case "IMAGE_GEN":
       return resolveModelList(modelsCfg.image_gen || [], registry);
