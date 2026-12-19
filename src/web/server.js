@@ -165,7 +165,7 @@ function getDiscordContext(client) {
 
 function tailLogLines({ lines = 100, level = "all", category = "all" } = {}) {
   const logCfg = loadLoggingConfig();
-  const logFile = logCfg.log_file || "data/bot.log";
+  const logFile = logCfg.log_file || "logs/bot.log";
   if (!fs.existsSync(logFile)) {
     return { logFile, totalMatched: 0, lines: [] };
   }

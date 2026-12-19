@@ -468,6 +468,8 @@ export async function generateReply(channelId, userText, guildId = null, guild =
       useSearch = res.useSearch;
     } else if (cfg.models?.[lowerTask]) {
       modelList = resolveModelList(cfg.models[lowerTask], registry);
+    } else if (registry[lowerTask]) {
+      modelList = resolveModelList([lowerTask], registry);
     }
   } else if (isPinnedModel) {
     modelList = resolveModelList([effectiveTarget], registry);

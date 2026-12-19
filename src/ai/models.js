@@ -20,11 +20,18 @@ export const DEFAULT_MODEL_REGISTRY = {
 };
 
 /**
- * Saves the model registry to models.json.
+ * Saves the model registry to models.json while preserving reserved keys ("models", "routing_groups").
  */
 export function saveModelRegistry(registry) {
+  const existing = readModelsFile();
+  const merged = { ...registry };
+  for (const key of RESERVED_MODELS_KEYS) {
+    if (existing[key] !== undefined && merged[key] === undefined) {
+      merged[key] = existing[key];
+    }
+  }
   fs.mkdirSync(path.dirname(MODELS_FILE), { recursive: true });
-  fs.writeFileSync(MODELS_FILE, JSON.stringify(registry, null, 2), "utf-8");
+  fs.writeFileSync(MODELS_FILE, JSON.stringify(merged, null, 2), "utf-8");
 }
 
 /**

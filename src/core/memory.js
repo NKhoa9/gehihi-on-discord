@@ -30,7 +30,7 @@ function loadMemories() {
       return JSON.parse(fs.readFileSync(MEMORIES_FILE, "utf-8"));
     }
   } catch (err) {
-    logger.warn("Failed to load data/memories.json:", err.message);
+    logger.warn("Failed to load artifacts/memories.json:", err.message);
   }
   return {};
 }
@@ -40,7 +40,7 @@ function saveMemories(memories) {
     fs.mkdirSync(path.dirname(MEMORIES_FILE), { recursive: true });
     fs.writeFileSync(MEMORIES_FILE, JSON.stringify(memories, null, 2), "utf-8");
   } catch (err) {
-    logger.error("Failed to save data/memories.json:", err.message);
+    logger.error("Failed to save artifacts/memories.json:", err.message);
   }
 }
 

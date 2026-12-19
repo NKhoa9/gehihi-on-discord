@@ -1434,6 +1434,282 @@ client.on("interactionCreate", async (interaction) => {
     return await interaction.editReply({ embeds: [embed] });
   }
 
+  if (interaction.commandName === "chat") {
+    const userText = interaction.options.getString("message", true).trim() || "hey";
+    const attachment = interaction.options.getAttachment("attachment");
+    const ephemeral = interaction.options.getBoolean("ephemeral") ?? false;
+    return await handleChatInteraction(interaction, { userText, attachment, ephemeral });
+  }
+
+  if (interaction.commandName === "memories") {
+    const scope = interaction.options.getString("scope") || "all";
+    const includeUniversal = scope === "all" || scope === "permanent" || scope === "universal";
+    const includeServer = scope === "all" || scope === "permanent" || scope === "server";
+    const includeTemp = scope === "all" || scope === "temp";
+
+    const universalMemories = includeUniversal ? getUniversalMemories() : [];
+    const serverMemories = includeServer && interaction.guildId ? getGuildMemories(interaction.guildId) : [];
+    const channelTemp = includeTemp ? getTempMemory(interaction.channelId) : null;
+    const crossTemp = includeTemp && interaction.guildId ? getGuildTempMemories(interaction.guildId, interaction.channelId, false) : [];
+
+    const hasPerm = universalMemories.length > 0 || serverMemories.length > 0;
+    const hasTemp = Boolean(channelTemp) || crossTemp.length > 0;
+
+    if (!hasPerm && !hasTemp) {
+      const emptyMessages = {
+        universal: "🧠 No permanent universal memories saved yet!",
+        server: "🧠 No permanent server memories saved for this server yet!",
+        permanent: "🧠 No permanent memories saved yet!",
+        temp: "📝 No temporary conversation memory recorded right now.",
+        all: "🧠 No permanent or temporary memories saved yet!",
+      };
+      return interaction.reply({ content: emptyMessages[scope] || emptyMessages.all, flags: MessageFlags.Ephemeral });
+    }
+
+    const embed = new EmbedBuilder()
+      .setColor(0x9B59B6)
+      .setTitle("🧠 AI Memories");
+
+    if (universalMemories.length > 0) {
+      const uLines = universalMemories.map((m, i) => `**#${i + 1}** \`[${m.id || 'N/A'}]\`: ${m.text}`).join("\n");
+      embed.addFields({
+        name: `🌐 Permanent — Universal Facts & Skills (${universalMemories.length})`,
+        value: uLines.length > 1024 ? uLines.substring(0, 1020) + "..." : uLines,
+        inline: false
+      });
+    }
+
+    if (serverMemories.length > 0) {
+      const sLines = serverMemories.map((m, i) => `**#${i + 1}** \`[${m.id || 'N/A'}]\`: ${m.text}`).join("\n");
+      embed.addFields({
+        name: `🏰 Permanent — Server Context & Lore (${serverMemories.length})`,
+        value: sLines.length > 1024 ? sLines.substring(0, 1020) + "..." : sLines,
+        inline: false
+      });
+    }
+
+    if (channelTemp) {
+      embed.addFields({
+        name: `📝 Temp Memory — This Channel (#${channelTemp.channelName})`,
+        value: channelTemp.summary.length > 1024 ? channelTemp.summary.substring(0, 1020) + "..." : channelTemp.summary,
+        inline: false
+      });
+    }
+
+    if (crossTemp.length > 0) {
+      const cLines = crossTemp.map(t => `**#${t.channelName}** *(${t.ageLabel})*: ${t.summary}`).join("\n");
+      embed.addFields({
+        name: `🔀 Temp Memory — Other Channels (${crossTemp.length})`,
+        value: cLines.length > 1024 ? cLines.substring(0, 1020) + "..." : cLines,
+        inline: false
+      });
+    }
+
+    const permCount = universalMemories.length + serverMemories.length;
+    const tempCount = (channelTemp ? 1 : 0) + crossTemp.length;
+    embed.setFooter({ text: `${permCount} permanent • ${tempCount} temp channel(s) • Scope: ${scope}` });
+    return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+  }
+
+  const adminCommands = [
+    "reset_memory", "pause_ai", "pause_temp", "unpause_temp", "admin_web", "add_image", "logs"
+  ];
+  if (adminCommands.includes(interaction.commandName)) {
+    const admins = (process.env.ADMINS || "").split(",").map(id => id.trim()).filter(Boolean);
+
+    if (admins.length === 0) return interaction.reply({ content: "❌ No admins are configured! Please add your User ID to the `ADMINS` variable in `.env` (comma separated).", flags: MessageFlags.Ephemeral });
+    if (!admins.includes(interaction.user.id)) return interaction.reply({ content: "❌ You are not on the bot's admin whitelist.", flags: MessageFlags.Ephemeral });
+
+    if (interaction.commandName === "reset_memory") {
+      const scope = interaction.options.getString("scope") || "server";
+      if (scope === "universal") {
+        setUniversalMemories([]);
+        return interaction.reply({ content: "🧠 All Permanent Universal AI memories (facts & skills) have been completely wiped by an admin." });
+      } else if (scope === "temp") {
+        clearTempMemory(interaction.channelId);
+        return interaction.reply({ content: "📝 Temporary AI memory for this channel has been cleared by an admin." });
+      } else if (scope === "temp_server") {
+        if (interaction.guildId) clearGuildTempMemories(interaction.guildId);
+        else clearTempMemory(interaction.channelId);
+        return interaction.reply({ content: "📝 All Temporary AI memories for this server have been cleared by an admin." });
+      } else if (scope === "all") {
+        if (interaction.guildId) {
+          setGuildMemories(interaction.guildId, []);
+          clearGuildTempMemories(interaction.guildId);
+        } else {
+          clearTempMemory(interaction.channelId);
+        }
+        setUniversalMemories([]);
+        clearAllTempMemories();
+        return interaction.reply({ content: "🧠 All Permanent (Server & Universal) and Temporary AI memories have been completely wiped by an admin." });
+      } else {
+        if (interaction.guildId) setGuildMemories(interaction.guildId, []);
+        return interaction.reply({ content: "🧠 All Permanent Server AI memories for this server have been completely wiped by an admin." });
+      }
+    }
+
+    if (interaction.commandName === "pause_ai") {
+      isAIPaused = !isAIPaused;
+      return interaction.reply({ content: isAIPaused ? "⏸️ AI has been PAUSED globally." : "▶️ AI has been UNPAUSED." });
+    }
+
+    if (interaction.commandName === "pause_temp") {
+      const timeInput = interaction.options.getString("time", true);
+      const durationMs = parsePauseDuration(timeInput);
+
+      if (!durationMs) {
+        return interaction.reply({
+          content: "❌ Invalid duration. Use formats like `30s`, `10m`, `2h`, `1d`, `1h30m`, or a plain number of minutes (e.g. `15`).",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      const MAX_TIMEOUT_MS = 2147483647; // ~24.85 days (Node.js setTimeout 32-bit limit)
+      if (durationMs > MAX_TIMEOUT_MS) {
+        return interaction.reply({
+          content: "❌ Duration is too long (maximum is ~24 days).",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      clearTempPause("cancelled");
+      tempPauseUntil = Date.now() + durationMs;
+      const resumeUnix = Math.floor(tempPauseUntil / 1000);
+
+      tempPauseTimer = setTimeout(() => {
+        clearTempPause("expired");
+        logger.log("[PauseTemp] Temporary AI pause expired; AI resumed.");
+      }, durationMs);
+
+      logger.log(`[PauseTemp] AI temporarily paused by ${interaction.user.tag} for ${timeInput} (${durationMs}ms)`);
+      await interaction.reply({
+        content: `⏳ AI has been temporarily PAUSED for **${timeInput}** (resumes <t:${resumeUnix}:R> at <t:${resumeUnix}:t>).`,
+      });
+      const replyMsg = await interaction.fetchReply().catch(() => null);
+      tempPauseMeta = { timeInput, replyMsg, interaction };
+      return;
+    }
+
+    if (interaction.commandName === "unpause_temp") {
+      if (!tempPauseUntil || Date.now() >= tempPauseUntil) {
+        clearTempPause();
+        return interaction.reply({ content: "ℹ️ No temporary AI pause is currently active.", flags: MessageFlags.Ephemeral });
+      }
+
+      clearTempPause("cancelled");
+      logger.log(`[PauseTemp] Temporary AI pause cancelled by ${interaction.user.tag}`);
+      const extraNote = isAIPaused ? " (Note: global `/pause_ai` is still active.)" : "";
+      return interaction.reply({ content: `▶️ Temporary AI pause cancelled. AI has **resumed**.${extraNote}` });
+    }
+
+    if (interaction.commandName === "admin_web") {
+      const webUrl = getWebDashboardUrl();
+      const authCaps = getAuthCapabilities();
+      const authModes = [];
+      if (authCaps.usingEphemeralToken) authModes.push("Startup console token");
+      else authModes.push("Admin password (`WEB_PASSWORD`)");
+      if (authCaps.discordOAuth) authModes.push("Discord OAuth");
+
+      const embed = new EmbedBuilder()
+        .setColor(0x5865F2)
+        .setTitle("🌐 Admin Web Dashboard")
+        .setDescription(`Manage configuration, models, thinking effort, logging, disabled channels, and scheduled tasks.\n\n**URL:** ${webUrl}`)
+        .addFields({ name: "🔐 Authentication", value: authModes.join(" • "), inline: false });
+
+      const components = [];
+      if (/^https?:\/\//i.test(webUrl)) {
+        components.push(
+          new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+              .setStyle(ButtonStyle.Link)
+              .setLabel("Open Admin Web")
+              .setEmoji("🌐")
+              .setURL(webUrl)
+          )
+        );
+      }
+
+      return interaction.reply({
+        embeds: [embed],
+        components,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (interaction.commandName === "add_image") {
+      const url = interaction.options.getString('url');
+      const attachment = interaction.options.getAttachment('file');
+      const customName = interaction.options.getString('name');
+      const targetUrl = attachment ? attachment.url : url;
+
+      if (!targetUrl) return interaction.reply({ content: "❌ You must provide either a URL or an attachment.", flags: MessageFlags.Ephemeral });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+      try {
+        const { filename } = await downloadImageToLib(targetUrl, customName);
+        const totalImages = getSavedImagesList().length;
+        return interaction.editReply({ content: `✅ Image saved as \`${filename}\`. Library now has **${totalImages}** image(s).` });
+      } catch (err) {
+        return interaction.editReply({ content: `❌ Failed to download image: ${err.message}` });
+      }
+    }
+
+    if (interaction.commandName === "logs") {
+      const lineCount = interaction.options.getInteger('lines') || 50;
+      const levelFilter = interaction.options.getString('level');
+      const categoryFilter = interaction.options.getString('category');
+      const searchFilter = interaction.options.getString('search');
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const logCfg = loadLoggingConfig();
+        if (!fs.existsSync(logCfg.log_file)) {
+          return interaction.editReply({ content: `📋 Log file \`${logCfg.log_file}\` does not exist yet.` });
+        }
+        const logContent = fs.readFileSync(logCfg.log_file, "utf-8");
+        let lines = logContent.split("\n").filter(Boolean);
+        const totalLines = lines.length;
+
+        if (levelFilter) {
+          lines = lines.filter(l => l.includes(`[${levelFilter}]`));
+        }
+        if (categoryFilter) {
+          lines = lines.filter(l => l.includes(`[${categoryFilter}]`));
+        }
+        if (searchFilter) {
+          const needle = searchFilter.toLowerCase();
+          lines = lines.filter(l => l.toLowerCase().includes(needle));
+        }
+
+        if (lines.length === 0) {
+          return interaction.editReply({ content: "📋 No matching log entries found." });
+        }
+
+        const tail = lines.slice(-lineCount).join("\n");
+        const filterParts = [
+          levelFilter ? `level=${levelFilter}` : null,
+          categoryFilter ? `cat=${categoryFilter}` : null,
+          searchFilter ? `search="${searchFilter}"` : null,
+        ].filter(Boolean);
+        const filterLabel = filterParts.length > 0 ? ` (${filterParts.join(", ")})` : "";
+
+        if (tail.length <= 4000) {
+          const embed = new EmbedBuilder()
+            .setColor(0x2F3136)
+            .setTitle(`📋 Last ${Math.min(lineCount, lines.length)} log lines${filterLabel}`)
+            .setDescription(`\`\`\`\n${tail}\n\`\`\``)
+            .setFooter({ text: `Matched ${lines.length} / ${totalLines} lines • File: ${logCfg.log_file}` });
+          return interaction.editReply({ embeds: [embed] });
+        } else {
+          const buf = Buffer.from(tail, "utf-8");
+          const attachment = new AttachmentBuilder(buf, { name: "bot_log_tail.txt" });
+          return interaction.editReply({ content: `📋 Last ${Math.min(lineCount, lines.length)} log lines${filterLabel} (sent as file):`, files: [attachment] });
+        }
+      } catch (err) {
+        return interaction.editReply({ content: `❌ Failed to read log file: ${err.message}` });
+      }
+    }
+  }
+
   // ── Donated API Keys Commands (Public) ───────────────────────────────────
   if (interaction.commandName === "donate_key") {
     const key = interaction.options.getString('key').trim();

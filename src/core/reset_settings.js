@@ -54,7 +54,7 @@ export const DEFAULT_USER_CONFIG = {
     default: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.5-flash", "gemma-4-31b-it"],
     thinking: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash"],
     search: ["gemini-2.5-flash", "gemini-3.5-flash", "gemma-4-31b-it"],
-    live: ["gemini-3.8-live", "gemini-3.1-flash-live-preview"],
+    voice: ["gemini-3.8-live", "gemini-3.1-flash-live-preview"],
     image_gen: [],
     video_gen: [],
   },
