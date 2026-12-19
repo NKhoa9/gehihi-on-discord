@@ -7,48 +7,5 @@
   "temp_memory_ttl_minutes": 240,
   "response_mode": "smart",
   "random_appear_rate": 0.2,
-  "silence_duration_ms": 200,
-  "voice_name": "Aoede",
-  "model_mode": "flash-lite",
-  "thinking_window": true,
-  "show_thinking": "off",
-  "thinking_effort": {
-    "mode": "global",
-    "global": "high",
-    "local": {}
-  },
-  "models": {
-    "classifier": [
-      "flash-lite-series"
-    ],
-    "default": [
-      "flash-lite-series",
-      "flash-series",
-      "gemma-series"
-    ],
-    "thinking": [
-      "flash-series"
-    ],
-    "search": [
-      "gemini-2-series",
-      "gemma-series"
-    ],
-    "live": [
-      "live-series"
-    ],
-    "image_gen": [
-      "image-gen-series"
-    ],
-    "video_gen": [
-      "video-gen-series"
-    ]
-  },
-  "model_compare": {
-    "enabled": false,
-    "models": []
-  },
-  "greet_new_members": true,
-  "feedback_system": true,
-  "disabled_channels": [],
-  "scheduled_tasks": []
+  "silence_duration_ms": 200
 }

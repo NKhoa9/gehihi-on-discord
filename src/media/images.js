@@ -2,9 +2,9 @@ import fs from "fs";
 import path from "path";
 import { logger } from "../utils/logger.js";
 
-const LIB_IMG = path.resolve("lib/img");
-const LIB_CUSTOM_IMG = path.resolve("lib/custom_img");
-if (!fs.existsSync(LIB_CUSTOM_IMG)) fs.mkdirSync(LIB_CUSTOM_IMG, { recursive: true });
+const ART_IMG = path.resolve("artifacts/img");
+const ART_CUSTOM_IMG = path.resolve("artifacts/custom_img");
+if (!fs.existsSync(ART_CUSTOM_IMG)) fs.mkdirSync(ART_CUSTOM_IMG, { recursive: true });
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif"]);
 
@@ -22,13 +22,13 @@ export function validateImageBuffer(buffer) {
 
 export function getSavedImagesList() {
   try {
-    const files = fs.readdirSync(LIB_IMG).filter(f => {
+    const files = fs.readdirSync(ART_IMG).filter(f => {
       const ext = path.extname(f).toLowerCase();
       return IMAGE_EXTENSIONS.has(ext);
     });
 
     try {
-      const infoFile = path.join(LIB_IMG, "img_info.json");
+      const infoFile = path.join(ART_IMG, "img_info.json");
       if (fs.existsSync(infoFile)) {
         let infoData = JSON.parse(fs.readFileSync(infoFile, "utf8"));
         let changed = false;
@@ -55,7 +55,7 @@ export function getSavedImagesList() {
 export function getSavedImage(name) {
   const files = getSavedImagesList();
   const match = files.find(f => f.toLowerCase().startsWith(name.toLowerCase()));
-  if (match) return path.join(LIB_IMG, match);
+  if (match) return path.join(ART_IMG, match);
   return null;
 }
 
@@ -98,7 +98,7 @@ export async function searchGoogleImage(query) {
 }
 
 export async function downloadImageToLib(url, customName = null, isCustomUserImg = false) {
-  const targetLib = isCustomUserImg ? LIB_CUSTOM_IMG : LIB_IMG;
+  const targetLib = isCustomUserImg ? ART_CUSTOM_IMG : ART_IMG;
   const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`HTTP ${res.status} — server returned an error`);
 

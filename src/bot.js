@@ -8,14 +8,9 @@ import { joinAndStartLive, leaveLive } from "./voice.js";
 import {
   logger,
   LOG_CATEGORIES,
-  LOG_PRESETS,
-  DEFAULT_LOGGING_CONFIG,
-  isLoggingMasterEnabled,
-  setLoggingMasterEnabled,
   loadLoggingConfig,
-  saveLoggingConfig
 } from "./utils/logger.js";
-import { loadConfig, saveConfig } from "./utils/config.js";
+import { loadConfig } from "./utils/config.js";
 import {
   getGuildMemories,
   setGuildMemories,
@@ -43,45 +38,43 @@ import {
 } from "./core/history.js";
 import { cacheAttachments } from "./media/attachments.js";
 import { getSavedImagesList, getSavedImage, downloadImageToLib, searchGoogleImage } from "./media/images.js";
-import { generateImage, generateVideo, generateReply, generateComparisonReply, generatePromptReply, getThinkingEffort, resolveShowThinkingMode, maybeUpdateTempMemory } from "./ai/router.js";
-import { setLatestFeedback, updateFeedbackScoreFromMessage, clearFeedback, getLatestFeedback } from "./core/feedback.js";
-import { addKey, removeKey, getAllKeys } from "./core/keys.js";
-import { isChannelDisabled, disableChannel, enableChannel, getDisabledChannels } from "./core/channel_control.js";
-import { openConfigHub, handleConfigUIInteraction } from "./core/config_ui.js";
-import { startWebServer } from "./web/server.js";
-import { getScheduledTasks, addScheduledTask, removeScheduledTask, toggleScheduledTask, startAllScheduledTasks, scheduleDailyTask, scheduleRandomTask } from "./core/scheduler.js";
-import {
-  resolveModelList,
-  loadModelRegistry,
-  addModelToSeries,
-  removeModelFromSeries,
-  moveModelInSeries,
-  addModelToTask,
-  removeModelFromTask,
-  moveModelInTask,
-  createCustomSeries,
-  deleteCustomSeries,
-  createTaskCategory,
-  deleteTaskCategory,
-  getAllSeriesNames,
-  getAllTaskCategories
-} from "./ai/models.js";
+import { generateImage, generateVideo, generateReply, generateComparisonReply, generatePromptReply, resolveShowThinkingMode, maybeUpdateTempMemory } from "./ai/router.js";
+import { setLatestFeedback, updateFeedbackScoreFromMessage, clearFeedback } from "./core/feedback.js";
+import { addKey, removeKey, getHardcodedApiKeys } from "./core/keys.js";
+import { isChannelDisabled } from "./core/channel_control.js";
+import { loadModelRegistry, resolveModelList, getAvailableModels } from "./ai/models.js";
+import { getRateLimitSnapshot, probeModelsAvailability } from "./ai/rate_limits.js";
+import { getChannelSetting,
+  setChannelSetting,
+  resetChannelSetting,
+  getRoutingGroups,
+  getGlobalRouting,
+  setGlobalRouting,
+  resetGlobalRouting,
+  resolveRoutingGroupModels,
+} from "./core/routing.js";
+import { isAdminUser } from "./core/config_schema.js";
+import { startWebServer, getWebDashboardUrl } from "./web/server.js";
+import { getAuthCapabilities } from "./web/auth.js";
+import { startAllScheduledTasks, scheduleDailyTask, scheduleRandomTask } from "./core/scheduler.js";
 
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 if (!DISCORD_TOKEN) throw new Error("Missing DISCORD_TOKEN in .env");
-if (!process.env.GEMINI_API_KEY) throw new Error("Missing GEMINI_API_KEY in .env");
+if (getHardcodedApiKeys().length === 0) {
+  logger.warn("[Startup] No primary GEMINI_API_KEY configured. Add a key in the Admin Web Dashboard.");
+}
 
 // ── Lib Directory Setup ─────────────────────────────────────────────────────
-const LIB_IMG = path.resolve("lib/img");
-const LIB_GEN_IMG = path.resolve("lib/gen_img");
-const LIB_GEN_VID = path.resolve("lib/gen_vid");
-const LIB_CACHE = path.resolve("lib/cache");
-const LIB_CUSTOM_IMG = path.resolve("lib/custom_img");
-fs.mkdirSync(LIB_IMG, { recursive: true });
-fs.mkdirSync(LIB_GEN_IMG, { recursive: true });
-fs.mkdirSync(LIB_GEN_VID, { recursive: true });
-fs.mkdirSync(LIB_CACHE, { recursive: true });
-fs.mkdirSync(LIB_CUSTOM_IMG, { recursive: true });
+const ART_IMG = path.resolve("artifacts/img");
+const ART_GEN_IMG = path.resolve("artifacts/gen_img");
+const ART_GEN_VID = path.resolve("artifacts/gen_vid");
+const ART_CACHE = path.resolve("artifacts/cache");
+const ART_CUSTOM_IMG = path.resolve("artifacts/custom_img");
+fs.mkdirSync(ART_IMG, { recursive: true });
+fs.mkdirSync(ART_GEN_IMG, { recursive: true });
+fs.mkdirSync(ART_GEN_VID, { recursive: true });
+fs.mkdirSync(ART_CACHE, { recursive: true });
+fs.mkdirSync(ART_CUSTOM_IMG, { recursive: true });
 
 // ── Discord Bot ─────────────────────────────────────────────────────────────
 
@@ -117,6 +110,65 @@ const commands = [
   new SlashCommandBuilder()
     .setName("ping")
     .setDescription("Check if the bot is alive"),
+  new SlashCommandBuilder()
+    .setName("echo")
+    .setDescription("Echo text back safely without mentions")
+    .addStringOption(option =>
+      option.setName("text")
+        .setDescription("Text to echo")
+        .setRequired(true)
+        .setMaxLength(2000)),
+  new SlashCommandBuilder()
+    .setName("channel_setting")
+    .setDescription("Change model/routing settings for this channel")
+    .addSubcommand(sub =>
+      sub.setName("set")
+        .setDescription("Set this channel's routing and thinking effort")
+        .addStringOption(option => option.setName("mode").setDescription("Routing mode").setRequired(true).addChoices(
+          { name: "default (use global config)", value: "default" },
+          { name: "auto (AI chooses group/task/effort)", value: "auto" },
+          { name: "model (pin a model or series)", value: "model" },
+          { name: "group (use a routing group)", value: "group" }
+        ))
+        .addStringOption(option => option.setName("target").setDescription("Model ID/series or routing group").setRequired(false))
+        .addStringOption(option => option.setName("thinking_effort").setDescription("Thinking effort override").setRequired(false).addChoices(
+          { name: "auto", value: "auto" },
+          { name: "low", value: "low" },
+          { name: "medium", value: "medium" },
+          { name: "high", value: "high" },
+          { name: "default/global", value: "default" }
+        )))
+    .addSubcommand(sub => sub.setName("check").setDescription("Check this channel's routing settings"))
+    .addSubcommand(sub => sub.setName("reset").setDescription("Reset this channel to global routing settings")),
+  new SlashCommandBuilder()
+    .setName("channel_reset")
+    .setDescription("Reset this channel's model/routing and thinking effort to default (global) settings"),
+  new SlashCommandBuilder()
+    .setName("global_setting")
+    .setDescription("[Admin] Set the global default model or routing group")
+    .addSubcommand(sub =>
+      sub.setName("set")
+        .setDescription("Set global default model/routing group and thinking effort")
+        .addStringOption(option => option.setName("mode").setDescription("Routing mode").setRequired(true).addChoices(
+          { name: "auto (Auto routing group)", value: "auto" },
+          { name: "group (a routing group)", value: "group" },
+          { name: "model (a specific model)", value: "model" }
+        ))
+        .addStringOption(option => option.setName("target").setDescription("Routing group or model ID").setRequired(false).setAutocomplete(true))
+        .addStringOption(option => option.setName("thinking_effort").setDescription("Global thinking effort override").setRequired(false).addChoices(
+          { name: "auto", value: "auto" },
+          { name: "low", value: "low" },
+          { name: "medium", value: "medium" },
+          { name: "high", value: "high" },
+          { name: "default (use route/model effort)", value: "default" }
+        )))
+    .addSubcommand(sub => sub.setName("check").setDescription("Show the global routing setting"))
+    .addSubcommand(sub => sub.setName("reset").setDescription("Reset global routing to the Auto group")),
+  new SlashCommandBuilder()
+    .setName("routing_check")
+    .setDescription("Check routing groups and model rate-limit status")
+    .addStringOption(option => option.setName("group").setDescription("Optional routing group name").setRequired(false))
+    .addBooleanOption(option => option.setName("probe").setDescription("Run low-cost countTokens availability probe").setRequired(false)),
   new SlashCommandBuilder()
     .setName("chat")
     .setDescription("Chat with the bot (works even in servers where the bot isn't present)")
@@ -182,11 +234,8 @@ const commands = [
     .setName("unpause_temp")
     .setDescription("[Admin] Cancel an active temporary AI pause"),
   new SlashCommandBuilder()
-    .setName("config")
-    .setDescription("[Admin] Open the interactive bot configuration form"),
-  new SlashCommandBuilder()
-    .setName("config_check")
-    .setDescription("[Admin] View the current bot configuration"),
+    .setName("admin_web")
+    .setDescription("[Admin] Open the Admin Web Dashboard"),
   new SlashCommandBuilder()
     .setName("kick")
     .setDescription("Kick a user from the server")
@@ -251,214 +300,6 @@ const commands = [
         .addChoices(...LOG_CATEGORIES.map(c => ({ name: c, value: c }))))
     .addStringOption(option => option.setName('search').setDescription('Filter lines containing text (optional)').setRequired(false)),
   new SlashCommandBuilder()
-    .setName("log_config")
-    .setDescription("[Admin] Manage logging levels, categories, destinations, and presets (logging.json)")
-    .addSubcommand(sub =>
-      sub.setName("view")
-        .setDescription("View current logging configuration"))
-    .addSubcommand(sub =>
-      sub.setName("master")
-        .setDescription("Toggle master logging on/off in config.json")
-        .addBooleanOption(o => o.setName("enabled").setDescription("Turn logging on or off").setRequired(true)))
-    .addSubcommand(sub =>
-      sub.setName("level")
-        .setDescription("Enable or disable a log level in logging.json")
-        .addStringOption(o =>
-          o.setName("name")
-            .setDescription("Log level")
-            .setRequired(true)
-            .addChoices(
-              { name: "debug", value: "debug" },
-              { name: "info", value: "info" },
-              { name: "warn", value: "warn" },
-              { name: "error", value: "error" }
-            ))
-        .addBooleanOption(o => o.setName("enabled").setDescription("Enable or disable this level").setRequired(true)))
-    .addSubcommand(sub =>
-      sub.setName("category")
-        .setDescription("Enable or disable a log category (or all) in logging.json")
-        .addStringOption(o =>
-          o.setName("name")
-            .setDescription("Log category")
-            .setRequired(true)
-            .addChoices(
-              { name: "all (every category)", value: "all" },
-              ...LOG_CATEGORIES.map(c => ({ name: c, value: c }))
-            ))
-        .addBooleanOption(o => o.setName("enabled").setDescription("Enable or disable this category").setRequired(true)))
-    .addSubcommand(sub =>
-      sub.setName("options")
-        .setDescription("Update console/file destinations, rotation size, or raw AI truncation")
-        .addBooleanOption(o => o.setName("console").setDescription("Log to console"))
-        .addBooleanOption(o => o.setName("file").setDescription("Log to file"))
-        .addIntegerOption(o => o.setName("max_file_size_mb").setDescription("Max log file size in MB before rotation (0 = unlimited)").setMinValue(0).setMaxValue(500))
-        .addIntegerOption(o => o.setName("raw_max_chars").setDescription("Max chars for raw AI logs (0 = unlimited)").setMinValue(0).setMaxValue(20000)))
-    .addSubcommand(sub =>
-      sub.setName("preset")
-        .setDescription("Apply a quick logging preset")
-        .addStringOption(o =>
-          o.setName("mode")
-            .setDescription("Preset mode")
-            .setRequired(true)
-            .addChoices(
-              { name: "silent (disable all logging)", value: "silent" },
-              { name: "minimal (warn & error only)", value: "minimal" },
-              { name: "balanced (no debug or bulky raw AI dumps)", value: "balanced" },
-              { name: "verbose (everything enabled)", value: "verbose" }
-            )))
-    .addSubcommand(sub =>
-      sub.setName("reset")
-        .setDescription("Reset logging.json to defaults and enable logging"))
-    .addSubcommand(sub =>
-      sub.setName("clear_file")
-        .setDescription("Clear the active log file")),
-  new SlashCommandBuilder()
-    .setName("compare")
-    .setDescription("[Admin] Toggle model comparison mode on/off"),
-  new SlashCommandBuilder()
-    .setName("compare_add")
-    .setDescription("[Admin] Add a model to the comparison list")
-    .addStringOption(option => option.setName('model').setDescription('Model name to add (e.g. gemini-3.5-flash-lite)').setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("compare_remove")
-    .setDescription("[Admin] Remove a model from the comparison list")
-    .addStringOption(option => option.setName('model').setDescription('Model name to remove').setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("compare_models")
-    .setDescription("[Admin] View the current comparison model list and status"),
-  new SlashCommandBuilder()
-    .setName("set_models")
-    .setDescription("[Admin] Set the active model list for a category")
-    .addStringOption(option =>
-      option.setName('category')
-        .setDescription('The category to update (or custom category)')
-        .setRequired(true)
-        .setAutocomplete(true))
-    .addStringOption(option =>
-      option.setName('models')
-        .setDescription('Comma-separated list of models (e.g. gemini-3.5-flash-lite, gemini-3.1-flash-lite)')
-        .setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("series_add")
-    .setDescription("[Admin] Add a model to a series in models.json")
-    .addStringOption(option =>
-      option.setName('series')
-        .setDescription('The series to add to (e.g. flash-series or custom)')
-        .setRequired(true)
-        .setAutocomplete(true))
-    .addStringOption(option =>
-      option.setName('model')
-        .setDescription('The model name (e.g. gemini-3.8-flash)')
-        .setRequired(true))
-    .addIntegerOption(option =>
-      option.setName('position')
-        .setDescription('Insert at 1-based position (optional, default: end)')
-        .setRequired(false)
-        .setMinValue(1)),
-  new SlashCommandBuilder()
-    .setName("series_remove")
-    .setDescription("[Admin] Remove a model from a series in models.json")
-    .addStringOption(option =>
-      option.setName('series')
-        .setDescription('The series to remove from')
-        .setRequired(true)
-        .setAutocomplete(true))
-    .addStringOption(option =>
-      option.setName('model')
-        .setDescription('The model name to remove')
-        .setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("series_move")
-    .setDescription("[Admin] Move a model's priority (up/down/top/bottom) in a series in models.json")
-    .addStringOption(option =>
-      option.setName('series')
-        .setDescription('The series')
-        .setRequired(true)
-        .setAutocomplete(true))
-    .addStringOption(option =>
-      option.setName('model')
-        .setDescription('The model to move')
-        .setRequired(true))
-    .addStringOption(option =>
-      option.setName('direction')
-        .setDescription('Move direction')
-        .setRequired(false)
-        .addChoices(
-          { name: '⬆️ Up (higher priority)', value: 'up' },
-          { name: '⬇️ Down (lower priority)', value: 'down' },
-          { name: '🔝 Top (highest priority)', value: 'top' },
-          { name: '🔚 Bottom (lowest priority)', value: 'bottom' }
-        ))
-    .addIntegerOption(option =>
-      option.setName('position')
-        .setDescription('Or specific target position (1 = first)')
-        .setRequired(false)
-        .setMinValue(1)),
-  new SlashCommandBuilder()
-    .setName("series_list")
-    .setDescription("[Admin] View model series pools in models.json")
-    .addStringOption(option =>
-      option.setName('series')
-        .setDescription('Filter by specific series (optional)')
-        .setRequired(false)
-        .setAutocomplete(true)),
-  new SlashCommandBuilder()
-    .setName("model_add")
-    .setDescription("[Admin] Add a series or model to a task category in config.json")
-    .addStringOption(option =>
-      option.setName('category')
-        .setDescription('The task category (built-in or custom)')
-        .setRequired(true)
-        .setAutocomplete(true))
-    .addStringOption(option =>
-      option.setName('item')
-        .setDescription('Series name (e.g. flash-series) or specific model name')
-        .setRequired(true))
-    .addIntegerOption(option =>
-      option.setName('position')
-        .setDescription('Insert at 1-based position (optional, default: end)')
-        .setRequired(false)
-        .setMinValue(1)),
-  new SlashCommandBuilder()
-    .setName("model_remove")
-    .setDescription("[Admin] Remove a series or model from a task category in config.json")
-    .addStringOption(option =>
-      option.setName('category')
-        .setDescription('The task category (built-in or custom)')
-        .setRequired(true)
-        .setAutocomplete(true))
-    .addStringOption(option =>
-      option.setName('item')
-        .setDescription('Series or model name to remove')
-        .setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("model_move")
-    .setDescription("[Admin] Move a series or model's priority (up/down/top/bottom) in config.json")
-    .addStringOption(option =>
-      option.setName('category')
-        .setDescription('The task category (built-in or custom)')
-        .setRequired(true)
-        .setAutocomplete(true))
-    .addStringOption(option =>
-      option.setName('item')
-        .setDescription('Series or model to move')
-        .setRequired(true))
-    .addStringOption(option =>
-      option.setName('direction')
-        .setDescription('Move direction')
-        .setRequired(false)
-        .addChoices(
-          { name: '⬆️ Up (higher priority)', value: 'up' },
-          { name: '⬇️ Down (lower priority)', value: 'down' },
-          { name: '🔝 Top (highest priority)', value: 'top' },
-          { name: '🔚 Bottom (lowest priority)', value: 'bottom' }
-        ))
-    .addIntegerOption(option =>
-      option.setName('position')
-        .setDescription('Or specific target position (1 = first)')
-        .setRequired(false)
-        .setMinValue(1)),
-  new SlashCommandBuilder()
     .setName("donate_key")
     .setDescription("Donate your Gemini API key to help the bot when rate limits hit")
     .addStringOption(option =>
@@ -468,116 +309,6 @@ const commands = [
   new SlashCommandBuilder()
     .setName("remove_key")
     .setDescription("Remove your previously donated Gemini API key"),
-  new SlashCommandBuilder()
-    .setName("disable_ai")
-    .setDescription("[Admin] Disable AI responses in a specific channel")
-    .addChannelOption(option => option.setName('channel').setDescription('The channel to disable AI in (defaults to current)').setRequired(false)),
-  new SlashCommandBuilder()
-    .setName("enable_ai")
-    .setDescription("[Admin] Re-enable AI responses in a previously disabled channel")
-    .addChannelOption(option => option.setName('channel').setDescription('The channel to re-enable AI in (defaults to current)').setRequired(false)),
-  new SlashCommandBuilder()
-    .setName("schedule_add")
-    .setDescription("[Admin] Add a scheduled AI message task")
-    .addChannelOption(option => option.setName('channel').setDescription('Channel to send messages in (defaults to current)').setRequired(false))
-    .addStringOption(option => option.setName('prompt').setDescription('What the AI should talk about').setRequired(false))
-    .addStringOption(option =>
-      option.setName('type')
-        .setDescription('Schedule type')
-        .setRequired(false)
-        .addChoices(
-          { name: 'Random interval', value: 'random' },
-          { name: 'Daily at fixed time', value: 'daily' }
-        ))
-    .addIntegerOption(option => option.setName('interval_min').setDescription('Min minutes between messages (random type, default 60)').setRequired(false).setMinValue(5))
-    .addIntegerOption(option => option.setName('interval_max').setDescription('Max minutes between messages (random type, default 480)').setRequired(false).setMinValue(10))
-    .addIntegerOption(option => option.setName('hour').setDescription('Hour in UTC (daily type, 0-23)').setRequired(false).setMinValue(0).setMaxValue(23))
-    .addIntegerOption(option => option.setName('minute').setDescription('Minute (daily type, 0-59)').setRequired(false).setMinValue(0).setMaxValue(59)),
-  new SlashCommandBuilder()
-    .setName("schedule_remove")
-    .setDescription("[Admin] Remove a scheduled task by ID")
-    .addStringOption(option => option.setName('id').setDescription('Task ID to remove').setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("schedule_toggle")
-    .setDescription("[Admin] Enable/disable a scheduled task")
-    .addStringOption(option => option.setName('id').setDescription('Task ID to toggle').setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("schedule_list")
-    .setDescription("[Admin] View all scheduled tasks"),
-  new SlashCommandBuilder()
-    .setName("series_create")
-    .setDescription("[Admin] Create a new custom model series in models.json")
-    .addStringOption(option => option.setName('name').setDescription('Series name (e.g. my-custom-series)').setRequired(true))
-    .addStringOption(option => option.setName('models').setDescription('Comma-separated initial models (optional)').setRequired(false)),
-  new SlashCommandBuilder()
-    .setName("series_delete")
-    .setDescription("[Admin] Delete a custom model series from models.json")
-    .addStringOption(option => option.setName('name').setDescription('Series name to delete').setRequired(true)),
-  new SlashCommandBuilder()
-    .setName("category_create")
-    .setDescription("[Admin] Create a new custom task category in config.json")
-    .addStringOption(option => option.setName('name').setDescription('Category name (e.g. creative)').setRequired(true))
-    .addStringOption(option => option.setName('items').setDescription('Comma-separated initial series/models (optional)').setRequired(false)),
-  new SlashCommandBuilder()
-    .setName("category_delete")
-    .setDescription("[Admin] Delete a custom task category from config.json")
-    .addStringOption(option => option.setName('name').setDescription('Category name to delete').setRequired(true)),
-  // ── Thinking Effort Commands ────────────────────────────────────────────
-  new SlashCommandBuilder()
-    .setName("thinking_set")
-    .setDescription("[Admin] Set thinking effort level (low, medium, high)")
-    .addStringOption(option =>
-      option.setName('effort')
-        .setDescription('Thinking effort level')
-        .setRequired(true)
-        .addChoices(
-          { name: 'low', value: 'low' },
-          { name: 'medium', value: 'medium' },
-          { name: 'high', value: 'high' }
-        ))
-    .addStringOption(option =>
-      option.setName('model')
-        .setDescription('Specific model name (for local mode; omit for global setting)')
-        .setRequired(false)
-        .setAutocomplete(true)),
-  new SlashCommandBuilder()
-    .setName("thinking_mode")
-    .setDescription("[Admin] Switch thinking effort mode (global vs local)")
-    .addStringOption(option =>
-      option.setName('mode')
-        .setDescription('Mode: global (1 setting for all) or local (each model uses its own setting)')
-        .setRequired(true)
-        .addChoices(
-          { name: 'global (1 setting for all models)', value: 'global' },
-          { name: 'local (each model uses a different setting)', value: 'local' }
-        )),
-  new SlashCommandBuilder()
-    .setName("thinking_check")
-    .setDescription("[Admin] View the current thinking effort configuration"),
-  new SlashCommandBuilder()
-    .setName("thinking_show")
-    .setDescription("[Admin] Configure whether and how AI thinking is shown in responses")
-    .addStringOption(option =>
-      option.setName('mode')
-        .setDescription('How to display AI thinking in chat')
-        .setRequired(true)
-        .addChoices(
-          { name: 'off (hide thinking, AI still thinks internally)', value: 'off' },
-          { name: 'spoiler (show thinking inside ||spoiler|| tags)', value: 'spoiler' },
-          { name: 'visible (show thinking in a blockquote)', value: 'visible' },
-          { name: 'embed (show thinking in a separate embed)', value: 'embed' }
-        )),
-  new SlashCommandBuilder()
-    .setName("feedback")
-    .setDescription("[Admin] Toggle or check the AI response feedback reaction feature")
-    .addStringOption(option =>
-      option.setName('enabled')
-        .setDescription('Turn feedback system on or off')
-        .setRequired(false)
-        .addChoices(
-          { name: 'on (enable ⬆️/⬇️ reactions)', value: 'on' },
-          { name: 'off (disable feedback reactions)', value: 'off' }
-        )),
 ].map((cmd) => cmd.toJSON());
 
 async function registerCommands() {
@@ -864,7 +595,21 @@ async function processAndSendAIResponse({
   allowFeedbackReactions = true,
   components = null,
   displayPrefix = "",
+  onThinkingStart = null,
+  onThinkingComplete = null,
+  onThinkingFailed = null,
 }) {
+  let thinkingStatusActive = false;
+
+  async function finishThinkingStatus(payload) {
+    if (thinkingStatusActive && onThinkingComplete) {
+      thinkingStatusActive = false;
+      await onThinkingComplete(payload);
+      return null;
+    }
+    return await sendFirst(payload);
+  }
+
   // ── Model Comparison Mode ───────────────────────────────────────────
   if (cfg.model_compare?.enabled && cfg.model_compare?.models?.length > 0) {
     logger.log(`[Compare] Comparison mode active — querying ${cfg.model_compare.models.length} models`);
@@ -914,13 +659,26 @@ async function processAndSendAIResponse({
     channelId,
     userText,
     guildId,
-    guild
+    guild,
+    {
+      onThinkingStart: async (info) => {
+        thinkingStatusActive = true;
+        if (onThinkingStart) await onThinkingStart(info);
+      },
+    }
   );
 
   const replyText = typeof replyResult === "object" ? replyResult.text : replyResult;
   const modelThoughts = typeof replyResult === "object" ? (replyResult.thoughts || "").trim() : "";
   const modelUsed = typeof replyResult === "object" ? replyResult.model : null;
   const thinkingEffort = typeof replyResult === "object" ? replyResult.thinkingEffort : null;
+
+  if (typeof replyResult === "object" && replyResult.failed) {
+    thinkingStatusActive = false;
+    if (onThinkingFailed) await onThinkingFailed(replyResult);
+    return;
+  }
+
   const modelFooter = modelUsed && modelUsed !== "none"
     ? (thinkingEffort ? `${modelUsed} (${thinkingEffort})` : modelUsed)
     : null;
@@ -1118,7 +876,7 @@ async function processAndSendAIResponse({
             embed.setFooter({ text: ` ${modelFooter}` });
           }
           const prefixOpt = displayPrefix ? { content: displayPrefix.trim() } : {};
-          sentMsg = await sendFirst({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: thinkingEmbed ? [thinkingEmbed, embed] : [embed] });
+          sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: thinkingEmbed ? [thinkingEmbed, embed] : [embed] });
           isParsedJson = true;
         }
       }
@@ -1144,7 +902,7 @@ async function processAndSendAIResponse({
         const embed = new EmbedBuilder().setColor(0x4285F4).setDescription(finalReply);
         if (hasModelFootnote) embed.setFooter({ text: ` ${modelFooter}` });
         const prefixOpt = displayPrefix ? { content: displayPrefix.trim() } : {};
-        sentMsg = await sendFirst({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: [embed] });
+        sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, ...prefixOpt, embeds: [embed] });
       }
     }
   } else {
@@ -1158,9 +916,9 @@ async function processAndSendAIResponse({
     }
     if (!finalReply && attachments.length > 0) {
       if (hasModelFootnote) {
-        sentMsg = await sendFirst({ ...replyOpts, ...compOpts, content: `-#  ${modelFooter}` });
+        sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, content: `-#  ${modelFooter}` });
       } else {
-        sentMsg = await sendFirst({ ...replyOpts, ...compOpts });
+        sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts });
       }
     } else if (finalReply.length > 2000) {
       const chunks = smartSplit(finalReply, 2000);
@@ -1173,7 +931,7 @@ async function processAndSendAIResponse({
         if (!sentMsg) sentMsg = m;
       }
     } else {
-      sentMsg = await sendFirst({ ...replyOpts, ...compOpts, content: finalReply });
+      sentMsg = await finishThinkingStatus({ ...replyOpts, ...compOpts, content: finalReply });
     }
   }
 
@@ -1270,6 +1028,8 @@ client.on("messageCreate", async (message) => {
       }
     }
 
+    let thinkingStatusMessage = null;
+    let thinkingTimer = null;
     await processAndSendAIResponse({
       channelId: message.channel.id,
       guildId: message.guildId,
@@ -1281,6 +1041,29 @@ client.on("messageCreate", async (message) => {
       sendFirst: (payload) => message.reply(payload),
       sendFollowUp: (payload) => message.reply(payload),
       onTyping: () => message.channel.sendTyping(),
+      onThinkingStart: async () => {
+        if (thinkingTimer) clearTimeout(thinkingTimer);
+        thinkingTimer = setTimeout(async () => {
+          thinkingTimer = null;
+          thinkingStatusMessage = await message.reply({ content: "*Thinking...*", allowedMentions: { parse: [], repliedUser: false } }).catch(() => null);
+        }, 3000);
+      },
+      onThinkingComplete: async (payload) => {
+        if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+        if (thinkingStatusMessage?.editable) {
+          await thinkingStatusMessage.edit(payload).catch(() => {});
+        } else {
+          await message.reply(payload).catch(() => {});
+        }
+      },
+      onThinkingFailed: async () => {
+        if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+        if (thinkingStatusMessage?.editable) {
+          await thinkingStatusMessage.edit({ content: "*Failed*", components: [] }).catch(() => {});
+        } else {
+          await message.reply({ content: "*Failed*", allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+        }
+      },
       onReact: async (rawEmoji) => {
         const emojiToReact = resolveReactEmoji(rawEmoji, message.guild);
         if (emojiToReact) await message.react(emojiToReact);
@@ -1385,6 +1168,7 @@ async function handleChatInteraction(interaction, { userText, attachment = null,
     );
 
     const cfg = loadConfig();
+    let chatThinkingTimer = null;
     await processAndSendAIResponse({
       channelId: interaction.channelId,
       guildId: interaction.guildId,
@@ -1395,6 +1179,21 @@ async function handleChatInteraction(interaction, { userText, attachment = null,
       cfg,
       sendFirst: (payload) => interaction.editReply(payload),
       sendFollowUp: (payload) => interaction.followUp(ephemeral ? { ...payload, flags: MessageFlags.Ephemeral } : payload),
+      onThinkingStart: async () => {
+        if (chatThinkingTimer) clearTimeout(chatThinkingTimer);
+        chatThinkingTimer = setTimeout(() => {
+          chatThinkingTimer = null;
+          interaction.editReply({ content: "*Thinking...*" }).catch(() => {});
+        }, 3000);
+      },
+      onThinkingComplete: async (payload) => {
+        if (chatThinkingTimer) { clearTimeout(chatThinkingTimer); chatThinkingTimer = null; }
+        await interaction.editReply(payload).catch(() => {});
+      },
+      onThinkingFailed: async () => {
+        if (chatThinkingTimer) { clearTimeout(chatThinkingTimer); chatThinkingTimer = null; }
+        await interaction.editReply({ content: "*Failed*", components: [] }).catch(() => {});
+      },
       onIgnore: async () => {
         if (ephemeral) {
           await interaction.editReply({ content: "*(No response)*" }).catch(() => {});
@@ -1417,25 +1216,24 @@ async function handleChatInteraction(interaction, { userText, attachment = null,
 client.on("interactionCreate", async (interaction) => {
   if (interaction.isAutocomplete()) {
     try {
-      const focusedOption = interaction.options.getFocused(true);
-      if (focusedOption.name === "series") {
-        const list = getAllSeriesNames();
-        const filtered = list.filter(s => s.toLowerCase().includes(focusedOption.value.toLowerCase())).slice(0, 25);
-        return await interaction.respond(filtered.map(s => ({ name: s, value: s })));
+      const focused = interaction.options.getFocused(true);
+      if ((interaction.commandName === "channel_setting" || interaction.commandName === "global_setting") && focused.name === "target") {
+        const cfg = loadConfig();
+        const groups = Object.keys(getRoutingGroups(cfg));
+        const models = getAvailableModels();
+        const series = Object.keys(loadModelRegistry());
+        const candidates = [...new Set([...groups, ...models, ...series])];
+        const q = String(focused.value || "").toLowerCase();
+        const filtered = candidates.filter((c) => c.toLowerCase().includes(q)).slice(0, 25);
+        return await interaction.respond(
+          filtered.map((c) => ({
+            name: groups.includes(c) ? c + " (routing group)" : (models.includes(c) ? c + " (model)" : c + " (series)"),
+            value: c,
+          }))
+        );
       }
-      if (focusedOption.name === "category") {
-        const list = getAllTaskCategories();
-        const filtered = list.filter(c => c.toLowerCase().includes(focusedOption.value.toLowerCase())).slice(0, 25);
-        return await interaction.respond(filtered.map(c => ({ name: c, value: c })));
-      }
-      if (focusedOption.name === "model" && interaction.commandName === "thinking_set") {
-        const registry = loadModelRegistry();
-        const allModels = [...new Set(Object.values(registry).flat())];
-        const filtered = allModels.filter(m => m.toLowerCase().includes(focusedOption.value.toLowerCase())).slice(0, 25);
-        return await interaction.respond(filtered.map(m => ({ name: m, value: m })));
-      }
-    } catch (err) {
-      logger.error("[Autocomplete] Error:", err.message);
+    } catch {
+      // ignore autocomplete errors
     }
     return;
   }
@@ -1475,19 +1273,6 @@ client.on("interactionCreate", async (interaction) => {
     return await handleChatInteraction(interaction, { userText, ephemeral, displayPrefix });
   }
 
-  if (interaction.isStringSelectMenu() || interaction.isButton() || interaction.isModalSubmit()) {
-    try {
-      const handled = await handleConfigUIInteraction(interaction);
-      if (handled) return;
-    } catch (err) {
-      logger.error("[ConfigUI] Interaction error:", err);
-      if (!interaction.replied && !interaction.deferred) {
-        await interaction.reply({ content: `❌ Config UI error: ${err.message}`, flags: MessageFlags.Ephemeral }).catch(() => {});
-      }
-      return;
-    }
-  }
-
   if (!interaction.isChatInputCommand()) return;
   logger.log(`[Command] ${interaction.user.tag} used /${interaction.commandName}`);
 
@@ -1512,1074 +1297,141 @@ client.on("interactionCreate", async (interaction) => {
     return await interaction.reply({ content: `🏓 Pong! \`${latency}ms\` • AI Status: **${pauseStatus}**`, flags: MessageFlags.Ephemeral });
   }
 
-  if (interaction.commandName === "chat") {
-    const userText = interaction.options.getString("message", true).trim() || "hey";
-    const attachment = interaction.options.getAttachment("attachment");
-    const ephemeral = interaction.options.getBoolean("ephemeral") ?? false;
-    return await handleChatInteraction(interaction, { userText, attachment, ephemeral });
+  if (interaction.commandName === "echo") {
+    const text = interaction.options.getString("text", true);
+    return await interaction.reply({ content: text, allowedMentions: { parse: [], repliedUser: false } });
   }
 
-  if (interaction.commandName === "memories") {
-    const scope = interaction.options.getString("scope") || "all";
-    const includeUniversal = scope === "all" || scope === "permanent" || scope === "universal";
-    const includeServer = scope === "all" || scope === "permanent" || scope === "server";
-    const includeTemp = scope === "all" || scope === "temp";
-
-    const universalMemories = includeUniversal ? getUniversalMemories() : [];
-    const serverMemories = includeServer && interaction.guildId ? getGuildMemories(interaction.guildId) : [];
-    const channelTemp = includeTemp ? getTempMemory(interaction.channelId) : null;
-    const crossTemp = includeTemp && interaction.guildId ? getGuildTempMemories(interaction.guildId, interaction.channelId, false) : [];
-
-    const hasPerm = universalMemories.length > 0 || serverMemories.length > 0;
-    const hasTemp = Boolean(channelTemp) || crossTemp.length > 0;
-
-    if (!hasPerm && !hasTemp) {
-      const emptyMessages = {
-        universal: "🧠 No permanent universal memories saved yet!",
-        server: "🧠 No permanent server memories saved for this server yet!",
-        permanent: "🧠 No permanent memories saved yet!",
-        temp: "📝 No temporary conversation memory recorded right now.",
-        all: "🧠 No permanent or temporary memories saved yet!",
-      };
-      return interaction.reply({ content: emptyMessages[scope] || emptyMessages.all, flags: MessageFlags.Ephemeral });
+  if (interaction.commandName === "channel_setting") {
+    const sub = interaction.options.getSubcommand();
+    if (sub === "set") {
+      let mode = interaction.options.getString("mode", true);
+      const target = interaction.options.getString("target")?.trim() || null;
+      const effortRaw = interaction.options.getString("thinking_effort") || null;
+      const thinkingEffort = effortRaw === "default" ? null : effortRaw;
+      const groups = getRoutingGroups();
+      if (mode === "model" && target && groups[target.toLowerCase()]) mode = "group";
+      if ((mode === "model" || mode === "group") && !target) return await interaction.reply({ content: "A target is required.", flags: MessageFlags.Ephemeral });
+      if (mode === "model" && resolveModelList([target], loadModelRegistry()).length === 0) return await interaction.reply({ content: "Unknown model or series: " + target, flags: MessageFlags.Ephemeral });
+      const result = setChannelSetting(interaction.channelId, { mode, target, thinking_effort: thinkingEffort });
+      if (!result.success) return await interaction.reply({ content: result.error, flags: MessageFlags.Ephemeral });
+      const s = result.setting;
+      const detail = s.mode === "default"
+        ? "Uses global routing" + (s.thinking_effort ? " • effort override: " + s.thinking_effort : "")
+        : s.mode === "auto"
+          ? "Routing group: auto • effort: " + (s.thinking_effort || "auto")
+          : (s.mode === "model" ? "Pinned model: " : "Routing group: ") + (s.target || "none") + " • effort: " + (s.thinking_effort || "auto");
+      return await interaction.reply({ content: "Channel routing updated for <#" + interaction.channelId + ">.\n" + detail, flags: MessageFlags.Ephemeral });
     }
+    if (sub === "check") {
+      const setting = getChannelSetting(interaction.channelId);
+      const gro = getGlobalRouting();
+      const globalLabel = gro.mode === "model" ? "model " + gro.target : gro.mode === "group" ? "group " + gro.target : "Auto group";
+      const detail = setting.mode === "default"
+        ? "Global routing (" + globalLabel + ")" + (setting.thinking_effort ? " • effort override: " + setting.thinking_effort : "")
+        : setting.mode === "auto"
+          ? "Auto routing; effort: " + (setting.thinking_effort || "auto")
+          : (setting.mode === "model" ? "Pinned model/series: " : "Routing group: ") + (setting.target || "none") + "; effort: " + (setting.thinking_effort || "auto");
+      return await interaction.reply({ content: "Channel settings for <#" + interaction.channelId + ">:\n" + detail, flags: MessageFlags.Ephemeral });
+    }
+    if (sub === "reset") {
+      resetChannelSetting(interaction.channelId);
+      return await interaction.reply({ content: "Channel routing reset to default (global) settings.", flags: MessageFlags.Ephemeral });
+    }
+  }
+
+  if (interaction.commandName === "channel_reset") {
+    const result = resetChannelSetting(interaction.channelId);
+    return await interaction.reply({ content: result.existed ? "Channel routing reset to default (global) settings." : "This channel is already using default (global) settings.", flags: MessageFlags.Ephemeral });
+  }
+
+  if (interaction.commandName === "global_setting") {
+    if (!isAdminUser(interaction.user.id)) {
+      return await interaction.reply({ content: "❌ Only bot admins can view or change global routing settings.", flags: MessageFlags.Ephemeral });
+    }
+    const sub = interaction.options.getSubcommand();
+    if (sub === "set") {
+      let mode = interaction.options.getString("mode", true);
+      const target = interaction.options.getString("target")?.trim() || null;
+      const effortRaw = interaction.options.getString("thinking_effort") || null;
+      const thinkingEffort = effortRaw === "default" ? null : effortRaw;
+      const groups = getRoutingGroups();
+      if (mode === "model" && target && groups[target.toLowerCase()]) mode = "group";
+      if ((mode === "model" || mode === "group") && !target) {
+        return await interaction.reply({ content: "A target is required when mode is " + mode + ".", flags: MessageFlags.Ephemeral });
+      }
+      const result = setGlobalRouting({ mode, target, thinking_effort: thinkingEffort });
+      if (!result.success) return await interaction.reply({ content: result.error, flags: MessageFlags.Ephemeral });
+      const g = result.globalRouting;
+      const label = g.mode === "model" ? "model " + g.target : g.mode === "group" ? "routing group " + g.target : "Auto group";
+      return await interaction.reply({ content: "Global routing set to " + label + " • effort: " + (g.thinking_effort || "route/model default") + ".", flags: MessageFlags.Ephemeral });
+    }
+    if (sub === "check") {
+      const g = getGlobalRouting();
+      const label = g.mode === "model" ? "model " + g.target : g.mode === "group" ? "routing group " + g.target : "Auto group";
+      return await interaction.reply({ content: "Global routing: " + label + "\nThinking effort override: " + (g.thinking_effort || "none (use route/model effort)"), flags: MessageFlags.Ephemeral });
+    }
+    if (sub === "reset") {
+      resetGlobalRouting();
+      return await interaction.reply({ content: "Global routing reset to the Auto group.", flags: MessageFlags.Ephemeral });
+    }
+  }
+
+  if (interaction.commandName === "routing_check") {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const cfg = loadConfig();
+    const registry = loadModelRegistry();
+    const groups = getRoutingGroups(cfg);
+    const targetName = interaction.options.getString("group");
+    const probe = interaction.options.getBoolean("probe") ?? false;
+
+    const groupNames = targetName ? [targetName] : Object.keys(groups);
+    let modelIds = [];
+    for (const name of groupNames) {
+      const resolved = resolveRoutingGroupModels(name, {}, cfg, registry);
+      modelIds.push(...resolved.models);
+    }
+    modelIds = [...new Set(modelIds)].filter(Boolean);
+
+    let snapshot = getRateLimitSnapshot(modelIds);
+    let probeText = "No availability probe requested.";
+    if (probe) {
+      const result = await probeModelsAvailability(modelIds, { maxModels: 8 });
+      if (!result.probed) {
+        probeText = result.reason;
+      } else {
+        const ok = result.results.filter(r => r.ok).length;
+        const limited = result.results.filter(r => r.rateLimited).length;
+        probeText = `Probed ${result.results.length} model(s): ${ok} OK, ${limited} rate-limited.`;
+        snapshot = getRateLimitSnapshot(modelIds);
+      }
+    }
+
+    const fields = [];
+    for (const name of groupNames) {
+      const group = groups[name];
+      if (!group) continue;
+      const resolved = resolveRoutingGroupModels(name, {}, cfg, registry);
+      fields.push({
+        name: `📦 ${name}`,
+        value: `${group.description || "No description"}\nModels: ${resolved.models.length > 0 ? resolved.models.map(m => `\`${m}\``).join(", ") : "*(none)*"}${resolved.matchedRule ? `\nMatched rule: \`${resolved.matchedRule}\` • Effort: \`${resolved.thinkingEffort || "auto"}\`` : ""}`,
+        inline: false,
+      });
+    }
+
+    const limitedLines = snapshot.filter(s => s.limited).map(s => `• \`${s.model}\` — retry <t:${Math.floor(s.retryAt / 1000)}:R>`);
+    fields.push({
+      name: "⏱️ Rate Limits",
+      value: limitedLines.length > 0 ? limitedLines.join("\n") : "No currently recorded rate-limit cooldowns.",
+      inline: false,
+    });
+    fields.push({ name: "🔍 Availability", value: probeText, inline: false });
 
     const embed = new EmbedBuilder()
-      .setColor(0x9B59B6)
-      .setTitle("🧠 AI Memories");
-
-    if (universalMemories.length > 0) {
-      const uLines = universalMemories.map((m, i) => `**#${i + 1}** \`[${m.id || 'N/A'}]\`: ${m.text}`).join("\n");
-      embed.addFields({
-        name: `🌐 Permanent — Universal Facts & Skills (${universalMemories.length})`,
-        value: uLines.length > 1024 ? uLines.substring(0, 1020) + "..." : uLines,
-        inline: false
-      });
-    }
-
-    if (serverMemories.length > 0) {
-      const sLines = serverMemories.map((m, i) => `**#${i + 1}** \`[${m.id || 'N/A'}]\`: ${m.text}`).join("\n");
-      embed.addFields({
-        name: `🏰 Permanent — Server Context & Lore (${serverMemories.length})`,
-        value: sLines.length > 1024 ? sLines.substring(0, 1020) + "..." : sLines,
-        inline: false
-      });
-    }
-
-    if (channelTemp) {
-      embed.addFields({
-        name: `📝 Temp Memory — This Channel (#${channelTemp.channelName})`,
-        value: channelTemp.summary.length > 1024 ? channelTemp.summary.substring(0, 1020) + "..." : channelTemp.summary,
-        inline: false
-      });
-    }
-
-    if (crossTemp.length > 0) {
-      const cLines = crossTemp.map(t => `**#${t.channelName}** *(${t.ageLabel})*: ${t.summary}`).join("\n");
-      embed.addFields({
-        name: `🔀 Temp Memory — Other Channels (${crossTemp.length})`,
-        value: cLines.length > 1024 ? cLines.substring(0, 1020) + "..." : cLines,
-        inline: false
-      });
-    }
-
-    const permCount = universalMemories.length + serverMemories.length;
-    const tempCount = (channelTemp ? 1 : 0) + crossTemp.length;
-    embed.setFooter({ text: `${permCount} permanent • ${tempCount} temp channel(s) • Scope: ${scope}` });
-    return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-  }
-
-  const adminCommands = [
-    "reset_memory", "pause_ai", "pause_temp", "unpause_temp", "config", "config_check", "add_image", "logs", "log_config",
-    "compare", "compare_add", "compare_remove", "compare_models", "set_models",
-    "series_add", "series_remove", "series_move", "series_list",
-    "model_add", "model_remove", "model_move",
-    "disable_ai", "enable_ai",
-    "schedule_add", "schedule_remove", "schedule_toggle", "schedule_list",
-    "series_create", "series_delete", "category_create", "category_delete",
-    "thinking_set", "thinking_mode", "thinking_check", "thinking_show", "feedback"
-  ];
-  if (adminCommands.includes(interaction.commandName)) {
-    const adminEnv = process.env.ADMINS || "";
-    const admins = adminEnv.split(",").map(id => id.trim()).filter(id => id);
-
-    if (admins.length === 0) return interaction.reply({ content: "❌ No admins are configured! Please add your User ID to the `ADMINS` variable in `.env` (comma separated).", flags: MessageFlags.Ephemeral });
-    if (!admins.includes(interaction.user.id)) return interaction.reply({ content: "❌ You are not on the bot's admin whitelist.", flags: MessageFlags.Ephemeral });
-
-    if (interaction.commandName === "reset_memory") {
-      const scope = interaction.options.getString("scope") || "server";
-      if (scope === "universal") {
-        setUniversalMemories([]);
-        return interaction.reply({ content: "🧠 All Permanent Universal AI memories (facts & skills) have been completely wiped by an admin." });
-      } else if (scope === "temp") {
-        clearTempMemory(interaction.channelId);
-        return interaction.reply({ content: "📝 Temporary AI memory for this channel has been cleared by an admin." });
-      } else if (scope === "temp_server") {
-        if (interaction.guildId) clearGuildTempMemories(interaction.guildId);
-        else clearTempMemory(interaction.channelId);
-        return interaction.reply({ content: "📝 All Temporary AI memories for this server have been cleared by an admin." });
-      } else if (scope === "all") {
-        if (interaction.guildId) {
-          setGuildMemories(interaction.guildId, []);
-          clearGuildTempMemories(interaction.guildId);
-        } else {
-          clearTempMemory(interaction.channelId);
-        }
-        setUniversalMemories([]);
-        clearAllTempMemories();
-        return interaction.reply({ content: "🧠 All Permanent (Server & Universal) and Temporary AI memories have been completely wiped by an admin." });
-      } else {
-        if (interaction.guildId) setGuildMemories(interaction.guildId, []);
-        return interaction.reply({ content: "🧠 All Permanent Server AI memories for this server have been completely wiped by an admin." });
-      }
-    }
-
-    if (interaction.commandName === "pause_ai") {
-      isAIPaused = !isAIPaused;
-      return interaction.reply({ content: isAIPaused ? "⏸️ AI has been PAUSED globally." : "▶️ AI has been UNPAUSED." });
-    }
-
-    if (interaction.commandName === "pause_temp") {
-      const timeInput = interaction.options.getString("time", true);
-      const durationMs = parsePauseDuration(timeInput);
-
-      if (!durationMs) {
-        return interaction.reply({
-          content: "❌ Invalid duration. Use formats like `30s`, `10m`, `2h`, `1d`, `1h30m`, or a plain number of minutes (e.g. `15`).",
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      const MAX_TIMEOUT_MS = 2147483647; // ~24.85 days (Node.js setTimeout 32-bit limit)
-      if (durationMs > MAX_TIMEOUT_MS) {
-        return interaction.reply({
-          content: "❌ Duration is too long (maximum is ~24 days).",
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      clearTempPause("cancelled");
-      tempPauseUntil = Date.now() + durationMs;
-      const resumeUnix = Math.floor(tempPauseUntil / 1000);
-
-      tempPauseTimer = setTimeout(() => {
-        clearTempPause("expired");
-        logger.log("[PauseTemp] Temporary AI pause expired; AI resumed.");
-      }, durationMs);
-
-      logger.log(`[PauseTemp] AI temporarily paused by ${interaction.user.tag} for ${timeInput} (${durationMs}ms)`);
-      await interaction.reply({
-        content: `⏳ AI has been temporarily PAUSED for **${timeInput}** (resumes <t:${resumeUnix}:R> at <t:${resumeUnix}:t>).`,
-      });
-      const replyMsg = await interaction.fetchReply().catch(() => null);
-      tempPauseMeta = { timeInput, replyMsg, interaction };
-      return;
-    }
-
-    if (interaction.commandName === "unpause_temp") {
-      if (!tempPauseUntil || Date.now() >= tempPauseUntil) {
-        clearTempPause();
-        return interaction.reply({ content: "ℹ️ No temporary AI pause is currently active.", flags: MessageFlags.Ephemeral });
-      }
-
-      clearTempPause("cancelled");
-      logger.log(`[PauseTemp] Temporary AI pause cancelled by ${interaction.user.tag}`);
-      const extraNote = isAIPaused ? " (Note: global `/pause_ai` is still active.)" : "";
-      return interaction.reply({ content: `▶️ Temporary AI pause cancelled. AI has **resumed**.${extraNote}` });
-    }
-
-    if (interaction.commandName === "config") {
-      return await openConfigHub(interaction);
-    }
-
-    if (interaction.commandName === "add_image") {
-      const url = interaction.options.getString('url');
-      const attachment = interaction.options.getAttachment('file');
-      const customName = interaction.options.getString('name');
-      const targetUrl = attachment ? attachment.url : url;
-
-      if (!targetUrl) return interaction.reply({ content: "❌ You must provide either a URL or an attachment.", flags: MessageFlags.Ephemeral });
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
-      try {
-        const { filename } = await downloadImageToLib(targetUrl, customName);
-        const totalImages = getSavedImagesList().length;
-        return interaction.editReply({ content: `✅ Image saved as \`${filename}\`. Library now has **${totalImages}** image(s).` });
-      } catch (err) {
-        return interaction.editReply({ content: `❌ Failed to download image: ${err.message}` });
-      }
-    }
-
-    if (interaction.commandName === "config_check") {
-      const currentConfig = loadConfig();
-      const logCfg = loadLoggingConfig();
-      const activeLevels = Object.entries(logCfg.levels).filter(([, v]) => v).map(([k]) => k[0].toUpperCase()).join("/") || "none";
-      const activeCats = Object.values(logCfg.categories).filter(Boolean).length;
-      const fields = [
-        { name: "📝 Logging", value: `\`${currentConfig.logging !== false ? "ON" : "OFF"}\``, inline: true },
-        { name: "📋 Log Details", value: `\`${activeLevels} • ${activeCats}/${LOG_CATEGORIES.length} cats\` (/log_config)`, inline: true },
-        { name: "⚠️ Chat Errors", value: `\`${currentConfig.show_errors_in_chat ? "SHOW" : "HIDE"}\``, inline: true },
-        { name: "📜 Max History", value: `\`${currentConfig.max_history ?? "N/A"}\``, inline: true },
-        { name: "📥 History Fetch", value: `\`${currentConfig.history_fetch_limit ?? 20}\``, inline: true },
-        { name: "📝 Temp Memory", value: `\`${currentConfig.temp_memory_enabled !== false ? `ON (${currentConfig.temp_memory_ttl_minutes ?? 240}m)` : "OFF"}\``, inline: true },
-        { name: "🎯 Trigger Mode", value: `\`${currentConfig.response_mode || "smart"}\``, inline: true },
-        { name: "🎲 Random Rate", value: `\`${currentConfig.random_appear_rate ?? "N/A"}\``, inline: true },
-        { name: "🔇 Silence MS", value: `\`${currentConfig.silence_duration_ms ?? "N/A"}\``, inline: true },
-        { name: "🎙️ Voice Name", value: `\`${currentConfig.voice_name ?? "N/A"}\``, inline: true },
-        { name: "⚡ Model Mode", value: `\`${currentConfig.model_mode || "flash-lite"}\``, inline: true },
-        {
-          name: "⏸️ AI Paused",
-          value: isAIPaused
-            ? "`YES (global)`"
-            : (isCurrentlyPaused() && tempPauseUntil ? `\`YES\` (resumes <t:${Math.floor(tempPauseUntil / 1000)}:R>)` : "`NO`"),
-          inline: true,
-        },
-      ];
-
-      // Thinking effort info
-      const te = currentConfig.thinking_effort || { mode: "global", global: "medium", local: {} };
-      const localCount = Object.keys(te.local || {}).length;
-      const teLabel = `${te.mode || "global"} • ${te.global || "medium"}${te.mode === "local" ? ` (${localCount} model overrides)` : ""}`;
-      fields.push({ name: "🧠 Thinking Effort", value: `\`${teLabel}\``, inline: true });
-      fields.push({ name: "💭 Show Thinking", value: `\`${resolveShowThinkingMode(currentConfig)}\` (window: \`${currentConfig.thinking_window !== false ? "ON" : "OFF"}\`)`, inline: true });
-
-      const greetStatus = currentConfig.greet_new_members !== false ? "✅ ON" : "❌ OFF";
-      const greetChannel = currentConfig.greet_channel_id ? ` in <#${currentConfig.greet_channel_id}>` : " (system channel)";
-      fields.push({ name: "👋 Member Greeting", value: `${greetStatus}${greetChannel}`, inline: true });
-
-      const feedbackStatus = currentConfig.feedback_system !== false ? "✅ ON (⬆️/⬇️)" : "❌ OFF";
-      fields.push({ name: "📊 Feedback Rating", value: feedbackStatus, inline: true });
-
-      const models = currentConfig.models || {};
-      const registry = loadModelRegistry();
-      const modelSections = [
-        ["🔍 Classifier Models (always flash-lite)", models.classifier || ["flash-lite-series"]],
-        ["🤖 Default Models", models.default],
-        ["🔍 Search Models", models.search],
-        ["🧠 Thinking Models", models.thinking],
-        ["🎤 Live Models", models.live],
-        ["🖼️ Image Gen Models", models.image_gen],
-        ["🎬 Video Gen Models", models.video_gen],
-      ];
-      for (const [label, list] of modelSections) {
-        if (Array.isArray(list) && list.length > 0) {
-          const resolved = resolveModelList(list, registry);
-          const rawDisplay = list.map(m => registry[m] ? `📁 \`${m}\`` : `\`${m}\``).join(", ");
-          const resolvedDisplay = resolved.map(m => `\`${m}\``).join(", ");
-          const valueText = (rawDisplay !== resolvedDisplay && list.some(m => registry[m]))
-            ? `${rawDisplay}\n└ *Active: ${resolvedDisplay}*`
-            : resolvedDisplay;
-          fields.push({ name: label, value: valueText, inline: false });
-        }
-      }
-
-      // Custom task categories in config.models
-      const standardKeys = ["classifier", "default", "search", "thinking", "live", "image_gen", "video_gen"];
-      const customCats = Object.entries(models).filter(([k]) => !standardKeys.includes(k));
-      for (const [catName, list] of customCats) {
-        if (Array.isArray(list) && list.length > 0) {
-          const resolved = resolveModelList(list, registry);
-          const rawDisplay = list.map(m => registry[m] ? `📁 \`${m}\`` : `\`${m}\``).join(", ");
-          const resolvedDisplay = resolved.map(m => `\`${m}\``).join(", ");
-          const valueText = (rawDisplay !== resolvedDisplay && list.some(m => registry[m]))
-            ? `${rawDisplay}\n└ *Active: ${resolvedDisplay}*`
-            : resolvedDisplay;
-          fields.push({ name: `✨ Custom Task: [${catName}]`, value: valueText, inline: false });
-        } else {
-          fields.push({ name: `✨ Custom Task: [${catName}]`, value: "*(empty)*", inline: false });
-        }
-      }
-
-      // Custom series in models.json
-      const standardSeries = ["flash-lite-series", "flash-series", "gemma-series", "live-series", "image-gen-series", "video-gen-series"];
-      const customSeries = Object.keys(registry).filter(s => !standardSeries.includes(s));
-      if (customSeries.length > 0) {
-        const seriesInfo = customSeries.map(s => {
-          const count = registry[s]?.length || 0;
-          return `• \`${s}\` (${count} model${count !== 1 ? 's' : ''})`;
-        }).join("\n");
-        fields.push({ name: "📦 Custom Series Pools", value: seriesInfo, inline: false });
-      }
-
-      // Disabled channels
-      const disabledChs = getDisabledChannels(currentConfig);
-      const disabledChsVal = disabledChs.length > 0
-        ? disabledChs.map(id => `<#${id}>`).join(", ")
-        : "*None (AI active everywhere)*";
-      fields.push({ name: "🔇 Disabled Channels", value: disabledChsVal, inline: false });
-
-      // Scheduled tasks
-      const schedTasks = getScheduledTasks(currentConfig);
-      const activeSchedCount = schedTasks.filter(t => t.enabled).length;
-      fields.push({
-        name: "⏰ Scheduled Tasks",
-        value: `${schedTasks.length} task(s) (${activeSchedCount} active) — Use \`/schedule_list\` to view`,
-        inline: false
-      });
-
-      // Show comparison config
-      const compare = currentConfig.model_compare || { enabled: false, models: [] };
-      const compareStatus = compare.enabled ? "✅ ON" : "❌ OFF";
-      const compareList = compare.models.length > 0 ? compare.models.map(m => `\`${m}\``).join(", ") : "*(none)*";
-      fields.push({ name: "🔬 Model Compare", value: `**Status:** ${compareStatus}\n**Models:** ${compareList}`, inline: false });
-
-      const donatedKeysList = getAllKeys();
-      const keysValue = donatedKeysList.length > 0
-        ? `\`${donatedKeysList.length}\` key(s) (${donatedKeysList.map(k => k.username || k.userId).join(", ")})`
-        : "`0` keys";
-      fields.push({ name: "🔑 Donated Keys", value: keysValue, inline: false });
-
-      const safeFields = fields.map(f => ({
-        name: String(f.name).substring(0, 256),
-        value: String(f.value || "*(empty)*").substring(0, 1024),
-        inline: !!f.inline,
-      }));
-
-      const embeds = [];
-      for (let i = 0; i < safeFields.length; i += 25) {
-        const embed = new EmbedBuilder().setColor(0x2F3136).addFields(safeFields.slice(i, i + 25));
-        if (i === 0) embed.setTitle("⚙️ Current Bot Configuration");
-        embeds.push(embed);
-      }
-
-      const imgCount = getSavedImagesList().length;
-      embeds[embeds.length - 1].setFooter({ text: `Image library: ${imgCount} image(s) | Config loaded from settings/config.json` });
-      return interaction.reply({ embeds: embeds.slice(0, 10), flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "logs") {
-      const lineCount = interaction.options.getInteger('lines') || 50;
-      const levelFilter = interaction.options.getString('level');
-      const categoryFilter = interaction.options.getString('category');
-      const searchFilter = interaction.options.getString('search');
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      try {
-        const logCfg = loadLoggingConfig();
-        if (!fs.existsSync(logCfg.log_file)) {
-          return interaction.editReply({ content: `📋 Log file \`${logCfg.log_file}\` does not exist yet.` });
-        }
-        const logContent = fs.readFileSync(logCfg.log_file, "utf-8");
-        let lines = logContent.split("\n").filter(Boolean);
-        const totalLines = lines.length;
-
-        if (levelFilter) {
-          lines = lines.filter(l => l.includes(`[${levelFilter}]`));
-        }
-        if (categoryFilter) {
-          lines = lines.filter(l => l.includes(`[${categoryFilter}]`));
-        }
-        if (searchFilter) {
-          const needle = searchFilter.toLowerCase();
-          lines = lines.filter(l => l.toLowerCase().includes(needle));
-        }
-
-        if (lines.length === 0) {
-          return interaction.editReply({ content: "📋 No matching log entries found." });
-        }
-
-        const tail = lines.slice(-lineCount).join("\n");
-        const filterParts = [
-          levelFilter ? `level=${levelFilter}` : null,
-          categoryFilter ? `cat=${categoryFilter}` : null,
-          searchFilter ? `search="${searchFilter}"` : null,
-        ].filter(Boolean);
-        const filterLabel = filterParts.length > 0 ? ` (${filterParts.join(", ")})` : "";
-
-        if (tail.length <= 4000) {
-          const embed = new EmbedBuilder()
-            .setColor(0x2F3136)
-            .setTitle(`📋 Last ${Math.min(lineCount, lines.length)} log lines${filterLabel}`)
-            .setDescription(`\`\`\`\n${tail}\n\`\`\``)
-            .setFooter({ text: `Matched ${lines.length} / ${totalLines} lines • File: ${logCfg.log_file}` });
-          return interaction.editReply({ embeds: [embed] });
-        } else {
-          const buf = Buffer.from(tail, "utf-8");
-          const attachment = new AttachmentBuilder(buf, { name: "bot_log_tail.txt" });
-          return interaction.editReply({ content: `📋 Last ${Math.min(lineCount, lines.length)} log lines${filterLabel} (sent as file):`, files: [attachment] });
-        }
-      } catch (err) {
-        return interaction.editReply({ content: `❌ Failed to read log file: ${err.message}` });
-      }
-    }
-
-    if (interaction.commandName === "log_config") {
-      const sub = interaction.options.getSubcommand();
-
-      if (sub === "view") {
-        const master = isLoggingMasterEnabled();
-        const cfg = loadLoggingConfig();
-        const levelLines = Object.entries(cfg.levels)
-          .map(([k, v]) => `${v ? "✅" : "❌"} \`${k}\``)
-          .join("  •  ");
-        const catLines = Object.entries(cfg.categories)
-          .map(([k, v]) => `${v ? "✅" : "❌"} \`${k}\``)
-          .join("\n");
-
-        const embed = new EmbedBuilder()
-          .setColor(master ? 0x57F287 : 0xED4245)
-          .setTitle("🪵 Logging Configuration")
-          .addFields(
-            { name: "🔌 Master Switch (config.json)", value: master ? "✅ **ENABLED**" : "❌ **DISABLED**", inline: true },
-            { name: "📤 Outputs (logging.json)", value: `Console: ${cfg.console ? "✅" : "❌"} • File: ${cfg.file ? "✅" : "❌"} (\`${cfg.log_file}\`)`, inline: true },
-            { name: "📏 Limits", value: `Max file: \`${cfg.max_file_size_mb} MB\` • Raw AI cap: \`${cfg.raw_max_chars || "unlimited"}\``, inline: false },
-            { name: "📊 Levels", value: levelLines, inline: false },
-            { name: "🗂️ Categories", value: catLines, inline: false },
-          )
-          .setFooter({ text: "Use /log_config level, category, options, preset, or master to customize" });
-
-        return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-      }
-
-      if (sub === "master") {
-        const enabled = interaction.options.getBoolean("enabled");
-        setLoggingMasterEnabled(enabled);
-        return interaction.reply({
-          content: `${enabled ? "✅" : "⏸️"} Master \`logging\` in \`config.json\` is now **${enabled ? "ON" : "OFF"}**.`,
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      if (sub === "level") {
-        const name = interaction.options.getString("name");
-        const enabled = interaction.options.getBoolean("enabled");
-        const cfg = loadLoggingConfig();
-        cfg.levels[name] = enabled;
-        saveLoggingConfig(cfg);
-        return interaction.reply({
-          content: `${enabled ? "✅" : "❌"} Log level \`${name}\` is now **${enabled ? "ENABLED" : "DISABLED"}** in \`logging.json\`.`,
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      if (sub === "category") {
-        const name = interaction.options.getString("name");
-        const enabled = interaction.options.getBoolean("enabled");
-        const cfg = loadLoggingConfig();
-        if (name === "all") {
-          for (const cat of LOG_CATEGORIES) cfg.categories[cat] = enabled;
-        } else {
-          cfg.categories[name] = enabled;
-        }
-        saveLoggingConfig(cfg);
-        return interaction.reply({
-          content: `${enabled ? "✅" : "❌"} Log categor${name === "all" ? "ies (all)" : `y \`${name}\``} **${enabled ? "ENABLED" : "DISABLED"}** in \`logging.json\`.`,
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      if (sub === "options") {
-        const cfg = loadLoggingConfig();
-        const consoleOpt = interaction.options.getBoolean("console");
-        const fileOpt = interaction.options.getBoolean("file");
-        const maxSizeOpt = interaction.options.getInteger("max_file_size_mb");
-        const rawCapOpt = interaction.options.getInteger("raw_max_chars");
-
-        if (consoleOpt === null && fileOpt === null && maxSizeOpt === null && rawCapOpt === null) {
-          return interaction.reply({ content: "⚠️ Provide at least one option to update.", flags: MessageFlags.Ephemeral });
-        }
-
-        if (consoleOpt !== null) cfg.console = consoleOpt;
-        if (fileOpt !== null) cfg.file = fileOpt;
-        if (maxSizeOpt !== null) cfg.max_file_size_mb = maxSizeOpt;
-        if (rawCapOpt !== null) cfg.raw_max_chars = rawCapOpt;
-
-        const saved = saveLoggingConfig(cfg);
-        return interaction.reply({
-          content: `✅ Updated \`logging.json\`: Console \`${saved.console}\` • File \`${saved.file}\` • Max Size \`${saved.max_file_size_mb}MB\` • Raw Cap \`${saved.raw_max_chars || "unlimited"}\`.`,
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      if (sub === "preset") {
-        const mode = interaction.options.getString("mode");
-        const preset = LOG_PRESETS[mode];
-        if (!preset) {
-          return interaction.reply({ content: "❌ Unknown preset.", flags: MessageFlags.Ephemeral });
-        }
-        setLoggingMasterEnabled(preset.master);
-        if (preset.levels || preset.categories) {
-          const cfg = loadLoggingConfig();
-          if (preset.levels) cfg.levels = { ...cfg.levels, ...preset.levels };
-          if (preset.categories) cfg.categories = { ...cfg.categories, ...preset.categories };
-          saveLoggingConfig(cfg);
-        }
-        return interaction.reply({
-          content: `✅ Applied logging preset **\`${mode}\`**: ${preset.description}`,
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      if (sub === "reset") {
-        setLoggingMasterEnabled(true);
-        saveLoggingConfig(DEFAULT_LOGGING_CONFIG);
-        return interaction.reply({
-          content: "🔄 Reset `logging.json` to defaults and enabled master `logging` in `config.json`.",
-          flags: MessageFlags.Ephemeral,
-        });
-      }
-
-      if (sub === "clear_file") {
-        try {
-          const file = logger.clearLogFile();
-          return interaction.reply({ content: `🧹 Cleared log file \`${file}\`.`, flags: MessageFlags.Ephemeral });
-        } catch (err) {
-          return interaction.reply({ content: `❌ Failed to clear log file: ${err.message}`, flags: MessageFlags.Ephemeral });
-        }
-      }
-    }
-
-    // ── Model Comparison Commands ──────────────────────────────────────────
-    if (interaction.commandName === "compare") {
-      const currentConfig = loadConfig();
-      const compare = currentConfig.model_compare || { enabled: false, models: [] };
-      compare.enabled = !compare.enabled;
-      currentConfig.model_compare = compare;
-      try {
-        saveConfig(currentConfig);
-        const status = compare.enabled ? "✅ **ON**" : "❌ **OFF**";
-        const modelList = compare.models.length > 0 ? compare.models.map(m => `\`${m}\``).join(", ") : "*(none)*";
-        return interaction.reply({
-          content: `🔬 Model comparison mode: ${status}\n📋 Models: ${modelList}`,
-          flags: MessageFlags.Ephemeral
-        });
-      } catch (err) {
-        return interaction.reply({ content: `❌ Failed to save config: ${err.message}`, flags: MessageFlags.Ephemeral });
-      }
-    }
-
-    if (interaction.commandName === "compare_add") {
-      const model = interaction.options.getString('model');
-      const currentConfig = loadConfig();
-      const compare = currentConfig.model_compare || { enabled: false, models: [] };
-      if (compare.models.includes(model)) {
-        return interaction.reply({ content: `⚠️ \`${model}\` is already in the comparison list.`, flags: MessageFlags.Ephemeral });
-      }
-      compare.models.push(model);
-      currentConfig.model_compare = compare;
-      try {
-        saveConfig(currentConfig);
-        return interaction.reply({
-          content: `✅ Added \`${model}\` to comparison list.\n📋 Current models (${compare.models.length}): ${compare.models.map(m => `\`${m}\``).join(", ")}`,
-          flags: MessageFlags.Ephemeral
-        });
-      } catch (err) {
-        return interaction.reply({ content: `❌ Failed to save config: ${err.message}`, flags: MessageFlags.Ephemeral });
-      }
-    }
-
-    if (interaction.commandName === "compare_remove") {
-      const model = interaction.options.getString('model');
-      const currentConfig = loadConfig();
-      const compare = currentConfig.model_compare || { enabled: false, models: [] };
-      const idx = compare.models.indexOf(model);
-      if (idx === -1) {
-        return interaction.reply({ content: `⚠️ \`${model}\` is not in the comparison list.\n📋 Current models: ${compare.models.map(m => `\`${m}\``).join(", ") || "*(none)*"}`, flags: MessageFlags.Ephemeral });
-      }
-      compare.models.splice(idx, 1);
-      currentConfig.model_compare = compare;
-      try {
-        saveConfig(currentConfig);
-        return interaction.reply({
-          content: `🗑️ Removed \`${model}\` from comparison list.\n📋 Current models (${compare.models.length}): ${compare.models.map(m => `\`${m}\``).join(", ") || "*(none)*"}`,
-          flags: MessageFlags.Ephemeral
-        });
-      } catch (err) {
-        return interaction.reply({ content: `❌ Failed to save config: ${err.message}`, flags: MessageFlags.Ephemeral });
-      }
-    }
-
-    if (interaction.commandName === "compare_models") {
-      const currentConfig = loadConfig();
-      const compare = currentConfig.model_compare || { enabled: false, models: [] };
-      const embed = new EmbedBuilder()
-        .setColor(compare.enabled ? 0x57F287 : 0xED4245)
-        .setTitle("🔬 Model Comparison Config")
-        .addFields(
-          { name: "Status", value: compare.enabled ? "✅ Enabled" : "❌ Disabled", inline: true },
-          { name: "Model Count", value: `${compare.models.length}`, inline: true },
-        );
-      if (compare.models.length > 0) {
-        embed.addFields({ name: "Models", value: compare.models.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n"), inline: false });
-      } else {
-        embed.addFields({ name: "Models", value: "*(none configured — use /compare_add)*", inline: false });
-      }
-      embed.setFooter({ text: "Use /compare to toggle • /compare_add & /compare_remove to manage models" });
-      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "set_models") {
-      const category = interaction.options.getString('category');
-      const modelsStr = interaction.options.getString('models');
-      const modelList = modelsStr.split(",").map(m => m.trim()).filter(m => m.length > 0);
-      if (modelList.length === 0) {
-        return interaction.reply({ content: "❌ You must provide at least one valid model name or series.", flags: MessageFlags.Ephemeral });
-      }
-      const currentConfig = loadConfig();
-      if (!currentConfig.models) currentConfig.models = {};
-      currentConfig.models[category] = modelList;
-      try {
-        saveConfig(currentConfig);
-        const resolved = resolveModelList(modelList);
-        const resolvedInfo = (resolved.length > 0 && (resolved.length !== modelList.length || resolved[0] !== modelList[0]))
-          ? `\n\n📋 **Resolved Models (${resolved.length}):**\n${resolved.map(m => `• \`${m}\``).join("\n")}`
-          : "";
-        return interaction.reply({
-          content: `✅ Updated \`${category}\` models:\n${modelList.map(m => `• \`${m}\``).join("\n")}${resolvedInfo}`,
-          flags: MessageFlags.Ephemeral
-        });
-      } catch (err) {
-        return interaction.reply({ content: `❌ Failed to save config: ${err.message}`, flags: MessageFlags.Ephemeral });
-      }
-    }
-
-    // ── Series Management Commands (models.json) ───────────────────────────
-    if (interaction.commandName === "series_add") {
-      const series = interaction.options.getString('series');
-      const model = interaction.options.getString('model').trim();
-      const position = interaction.options.getInteger('position');
-      const res = addModelToSeries(series, model, position);
-      if (!res.success) {
-        if (res.error === "already_exists") {
-          return interaction.reply({ content: `⚠️ \`${model}\` is already in \`${series}\`.\n📋 Current list: ${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join(", ")}`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed to add model: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-      return interaction.reply({
-        content: `✅ Added \`${model}\` to series \`${series}\`! (${res.list.length} models)\n${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n")}`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "series_remove") {
-      const series = interaction.options.getString('series');
-      const model = interaction.options.getString('model').trim();
-      const res = removeModelFromSeries(series, model);
-      if (!res.success) {
-        if (res.error === "model_not_found") {
-          return interaction.reply({ content: `⚠️ \`${model}\` is not in \`${series}\`.\n📋 Current list: ${res.list?.map(m => `\`${m}\``).join(", ") || "*(empty)*"}`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed to remove model: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-      return interaction.reply({
-        content: `🗑️ Removed \`${model}\` from series \`${series}\`.\n📋 Remaining (${res.list.length}):\n${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n") || "*(empty)*"}`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "series_move") {
-      const series = interaction.options.getString('series');
-      const model = interaction.options.getString('model').trim();
-      const direction = interaction.options.getString('direction');
-      const position = interaction.options.getInteger('position');
-
-      if (!direction && !position) {
-        return interaction.reply({ content: "❌ You must specify either `direction` (up/down/top/bottom) or a `position` number.", flags: MessageFlags.Ephemeral });
-      }
-
-      const res = moveModelInSeries(series, model, { direction, position });
-      if (!res.success) {
-        if (res.error === "not_found") {
-          return interaction.reply({ content: `⚠️ \`${model}\` is not in \`${series}\`.\n📋 Current list: ${res.list?.map(m => `\`${m}\``).join(", ") || "*(empty)*"}`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed to move model: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-
-      if (res.unchanged) {
-        return interaction.reply({ content: `ℹ️ \`${model}\` is already at position **#${res.newIndex + 1}** in \`${series}\`.`, flags: MessageFlags.Ephemeral });
-      }
-
-      return interaction.reply({
-        content: `🔄 Moved \`${model}\` in \`${series}\`: **#${res.oldIndex + 1}** ➔ **#${res.newIndex + 1}**\n\n📋 **New Priority Order:**\n${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n")}`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "series_list") {
-      const targetSeries = interaction.options.getString('series');
-      const registry = loadModelRegistry();
-      const embed = new EmbedBuilder()
-        .setColor(0x5865F2)
-        .setTitle("📁 Model Series Registry (`models.json`)");
-
-      if (targetSeries) {
-        const list = registry[targetSeries] || [];
-        embed.setDescription(`Showing models in \`${targetSeries}\` (${list.length}):`);
-        if (list.length > 0) {
-          embed.addFields({ name: targetSeries, value: list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n"), inline: false });
-        } else {
-          embed.addFields({ name: targetSeries, value: "*(empty series)*", inline: false });
-        }
-      } else {
-        const keys = Object.keys(registry);
-        embed.setDescription(`Found **${keys.length}** series in \`models.json\`:`);
-        for (const k of keys) {
-          const list = registry[k] || [];
-          const text = list.length > 0 ? list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n") : "*(empty)*";
-          embed.addFields({ name: `📁 ${k} (${list.length})`, value: text, inline: false });
-        }
-      }
-      embed.setFooter({ text: "Use /series_add, /series_remove, /series_move to manage series" });
-      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-    }
-
-    // ── Task Models Management Commands (config.json) ──────────────────────
-    if (interaction.commandName === "model_add") {
-      const category = interaction.options.getString('category');
-      const item = interaction.options.getString('item').trim();
-      const position = interaction.options.getInteger('position');
-      const res = addModelToTask(category, item, position);
-      if (!res.success) {
-        if (res.error === "already_exists") {
-          return interaction.reply({ content: `⚠️ \`${item}\` is already in category \`${category}\`.\n📋 Current list: ${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join(", ")}`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed to add to task: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-
-      const resolved = resolveModelList(res.list);
-      return interaction.reply({
-        content: `✅ Added \`${item}\` to task \`${category}\`!\n\n📋 **Configured (${res.list.length}):**\n${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n")}\n\n🔍 **Resolved Models (${resolved.length}):**\n${resolved.map((m, i) => `• \`${m}\``).join("\n")}`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "model_remove") {
-      const category = interaction.options.getString('category');
-      const item = interaction.options.getString('item').trim();
-      const res = removeModelFromTask(category, item);
-      if (!res.success) {
-        if (res.error === "item_not_found") {
-          return interaction.reply({ content: `⚠️ \`${item}\` is not in category \`${category}\`.\n📋 Current list: ${res.list?.map(m => `\`${m}\``).join(", ") || "*(empty)*"}`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed to remove from task: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-
-      const resolved = resolveModelList(res.list);
-      return interaction.reply({
-        content: `🗑️ Removed \`${item}\` from task \`${category}\`.\n\n📋 **Remaining (${res.list.length}):**\n${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n") || "*(empty)*"}\n\n🔍 **Resolved Models (${resolved.length}):**\n${resolved.map((m, i) => `• \`${m}\``).join("\n") || "*(none)*"}`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "model_move") {
-      const category = interaction.options.getString('category');
-      const item = interaction.options.getString('item').trim();
-      const direction = interaction.options.getString('direction');
-      const position = interaction.options.getInteger('position');
-
-      if (!direction && !position) {
-        return interaction.reply({ content: "❌ You must specify either `direction` (up/down/top/bottom) or a `position` number.", flags: MessageFlags.Ephemeral });
-      }
-
-      const res = moveModelInTask(category, item, { direction, position });
-      if (!res.success) {
-        if (res.error === "not_found") {
-          return interaction.reply({ content: `⚠️ \`${item}\` is not in category \`${category}\`.\n📋 Current list: ${res.list?.map(m => `\`${m}\``).join(", ") || "*(empty)*"}`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed to move in task: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-
-      if (res.unchanged) {
-        return interaction.reply({ content: `ℹ️ \`${item}\` is already at position **#${res.newIndex + 1}** in task \`${category}\`.`, flags: MessageFlags.Ephemeral });
-      }
-
-      const resolved = resolveModelList(res.list);
-      return interaction.reply({
-        content: `🔄 Moved \`${item}\` in task \`${category}\`: **#${res.oldIndex + 1}** ➔ **#${res.newIndex + 1}**\n\n📋 **New Configured Order:**\n${res.list.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n")}\n\n🔍 **Resolved Priority Order:**\n${resolved.map((m, i) => `**${i + 1}.** \`${m}\``).join("\n")}`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-    // ── Channel Control Commands ──────────────────────────────────────────
-    if (interaction.commandName === "disable_ai") {
-      const channel = interaction.options.getChannel('channel') || interaction.channel;
-      const res = disableChannel(channel.id);
-      if (res.alreadyDisabled) {
-        return interaction.reply({ content: `ℹ️ AI is already disabled in <#${channel.id}>.`, flags: MessageFlags.Ephemeral });
-      }
-      return interaction.reply({ content: `🔇 AI responses have been **disabled** in <#${channel.id}>.\nUse \`/enable_ai\` to re-enable.`, flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "enable_ai") {
-      const channel = interaction.options.getChannel('channel') || interaction.channel;
-      const res = enableChannel(channel.id);
-      if (!res.wasDisabled) {
-        return interaction.reply({ content: `ℹ️ AI was not disabled in <#${channel.id}>.`, flags: MessageFlags.Ephemeral });
-      }
-      return interaction.reply({ content: `🔊 AI responses have been **re-enabled** in <#${channel.id}>.`, flags: MessageFlags.Ephemeral });
-    }
-
-    // ── Scheduled Tasks Commands ─────────────────────────────────────────
-    if (interaction.commandName === "schedule_add") {
-      const channel = interaction.options.getChannel('channel') || interaction.channel;
-      const prompt = interaction.options.getString('prompt') || "Send something fun or interesting to the chat";
-      const type = interaction.options.getString('type') || "random";
-      const intervalMin = interaction.options.getInteger('interval_min') || 60;
-      const intervalMax = interaction.options.getInteger('interval_max') || 480;
-      const hour = interaction.options.getInteger('hour');
-      const minute = interaction.options.getInteger('minute') ?? 0;
-
-      if (type === "daily" && hour == null) {
-        return interaction.reply({ content: "❌ Daily schedule requires the `hour` option (0-23 UTC).", flags: MessageFlags.Ephemeral });
-      }
-      if (type === "random" && intervalMin >= intervalMax) {
-        return interaction.reply({ content: "❌ `interval_min` must be less than `interval_max`.", flags: MessageFlags.Ephemeral });
-      }
-
-      const task = addScheduledTask({
-        channelId: channel.id,
-        guildId: interaction.guildId,
-        prompt,
-        type,
-        intervalMin,
-        intervalMax,
-        fixedHour: hour,
-        fixedMinute: minute,
-        createdBy: interaction.user.id,
-      });
-
-      // Start it immediately
-      if (type === "daily") {
-        scheduleDailyTask(task, sendScheduledMessage);
-      } else {
-        scheduleRandomTask(task, sendScheduledMessage);
-      }
-
-      const scheduleInfo = type === "daily"
-        ? `Daily at **${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} UTC**`
-        : `Random every **${intervalMin}–${intervalMax} min**`;
-
-      return interaction.reply({
-        content: `✅ Scheduled task created!\n🆔 \`${task.id}\`\n📋 Channel: <#${channel.id}>\n⏰ ${scheduleInfo}\n💬 Prompt: *${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}*`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "schedule_remove") {
-      const id = interaction.options.getString('id');
-      const res = removeScheduledTask(id);
-      if (!res.success) {
-        return interaction.reply({ content: `❌ Task \`${id}\` not found.`, flags: MessageFlags.Ephemeral });
-      }
-      return interaction.reply({ content: `🗑️ Removed scheduled task \`${id}\`.`, flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "schedule_toggle") {
-      const id = interaction.options.getString('id');
-      const res = toggleScheduledTask(id);
-      if (!res.success) {
-        return interaction.reply({ content: `❌ Task \`${id}\` not found.`, flags: MessageFlags.Ephemeral });
-      }
-      const status = res.task.enabled ? "▶️ **Enabled**" : "⏸️ **Disabled**";
-
-      // If re-enabled, restart the timer
-      if (res.task.enabled) {
-        if (res.task.type === "daily") {
-          scheduleDailyTask(res.task, sendScheduledMessage);
-        } else {
-          scheduleRandomTask(res.task, sendScheduledMessage);
-        }
-      }
-
-      return interaction.reply({ content: `⏰ Task \`${id}\`: ${status}`, flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "schedule_list") {
-      const tasks = getScheduledTasks();
-      if (tasks.length === 0) {
-        return interaction.reply({ content: "📋 No scheduled tasks configured.", flags: MessageFlags.Ephemeral });
-      }
-
-      const embed = new EmbedBuilder()
-        .setColor(0x5865F2)
-        .setTitle("⏰ Scheduled Tasks")
-        .setDescription(`${tasks.length} task(s) configured`);
-
-      for (const t of tasks.slice(0, 25)) {
-        const status = t.enabled ? "✅" : "⏸️";
-        const schedule = t.type === "daily"
-          ? `Daily at ${String(t.fixed_hour ?? 0).padStart(2, '0')}:${String(t.fixed_minute ?? 0).padStart(2, '0')} UTC`
-          : `Random ${t.interval_min || 60}–${t.interval_max || 480} min`;
-        embed.addFields({
-          name: `${status} \`${t.id}\` — <#${t.channel_id}>`,
-          value: `${schedule}\n💬 *${(t.prompt || "").substring(0, 80)}${(t.prompt || "").length > 80 ? "..." : ""}*`,
-          inline: false
-        });
-      }
-      embed.setFooter({ text: "Use /schedule_add, /schedule_remove, /schedule_toggle" });
-      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-    }
-
-    // ── Custom Series & Category Commands ────────────────────────────────
-    if (interaction.commandName === "series_create") {
-      const name = interaction.options.getString('name');
-      const modelsStr = interaction.options.getString('models');
-      const initialModels = modelsStr ? modelsStr.split(",").map(m => m.trim()).filter(Boolean) : [];
-      const res = createCustomSeries(name, initialModels);
-      if (!res.success) {
-        if (res.error === "already_exists") {
-          return interaction.reply({ content: `⚠️ Series \`${name}\` already exists.`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-      const listStr = res.list.length > 0 ? res.list.map(m => `\`${m}\``).join(", ") : "*(empty)*";
-      return interaction.reply({
-        content: `✅ Created series \`${res.name}\`!\n📋 Models: ${listStr}\n\nYou can now use it in task categories with \`/model_add\`, or trigger it in chat with \`[${res.name}]\`.`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "series_delete") {
-      const name = interaction.options.getString('name');
-      const res = deleteCustomSeries(name);
-      if (!res.success) {
-        return interaction.reply({ content: `❌ Series \`${name}\` not found.`, flags: MessageFlags.Ephemeral });
-      }
-      return interaction.reply({ content: `🗑️ Deleted series \`${res.name}\`.`, flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "category_create") {
-      const name = interaction.options.getString('name');
-      const itemsStr = interaction.options.getString('items');
-      const initialItems = itemsStr ? itemsStr.split(",").map(i => i.trim()).filter(Boolean) : [];
-      const res = createTaskCategory(name, initialItems);
-      if (!res.success) {
-        if (res.error === "already_exists") {
-          return interaction.reply({ content: `⚠️ Category \`${name}\` already exists.`, flags: MessageFlags.Ephemeral });
-        }
-        return interaction.reply({ content: `❌ Failed: ${res.error}`, flags: MessageFlags.Ephemeral });
-      }
-      const listStr = res.list.length > 0 ? res.list.map(i => `\`${i}\``).join(", ") : "*(empty)*";
-      return interaction.reply({
-        content: `✅ Created task category \`${res.name}\`!\n📋 Items: ${listStr}\n\nYou can trigger it in chat with \`[CATEGORY: ${res.name}]\` or \`[${res.name}]\`.\nUse \`/model_add\` to add series/models to it.`,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-
-    if (interaction.commandName === "category_delete") {
-      const name = interaction.options.getString('name');
-      const protected_cats = ["default", "classifier", "search", "thinking", "live", "image_gen", "video_gen"];
-      if (protected_cats.includes(name.toLowerCase())) {
-        return interaction.reply({ content: `❌ Cannot delete built-in category \`${name}\`.`, flags: MessageFlags.Ephemeral });
-      }
-      const res = deleteTaskCategory(name);
-      if (!res.success) {
-        return interaction.reply({ content: `❌ Category \`${name}\` not found.`, flags: MessageFlags.Ephemeral });
-      }
-      return interaction.reply({ content: `🗑️ Deleted task category \`${res.name}\`.`, flags: MessageFlags.Ephemeral });
-    }
-
-    // ── Thinking Effort Commands ──────────────────────────────────────────────
-    if (interaction.commandName === "thinking_set") {
-      const effort = interaction.options.getString('effort').toLowerCase();
-      const modelName = interaction.options.getString('model')?.trim() || null;
-
-      if (!["low", "medium", "high"].includes(effort)) {
-        return interaction.reply({ content: '❌ Effort must be `low`, `medium`, or `high`.', flags: MessageFlags.Ephemeral });
-      }
-
-      const currentConfig = loadConfig();
-      if (!currentConfig.thinking_effort) {
-        currentConfig.thinking_effort = { mode: "global", global: "medium", local: {} };
-      }
-      if (!currentConfig.thinking_effort.local) currentConfig.thinking_effort.local = {};
-
-      if (modelName) {
-        currentConfig.thinking_effort.local[modelName] = effort;
-        saveConfig(currentConfig);
-        const extraNote = currentConfig.thinking_effort.mode !== "local"
-          ? "\n💡 *Note: Bot is currently in `global` mode. Switch to `local` mode with `/thinking_mode mode: local` for per-model settings to take effect.*"
-          : "";
-        return interaction.reply({ content: `✅ Thinking effort for model \`${modelName}\` set to \`${effort}\`.${extraNote}`, flags: MessageFlags.Ephemeral });
-      } else {
-        currentConfig.thinking_effort.global = effort;
-        saveConfig(currentConfig);
-        return interaction.reply({ content: `✅ Global thinking effort set to \`${effort}\`.`, flags: MessageFlags.Ephemeral });
-      }
-    }
-
-    if (interaction.commandName === "thinking_mode") {
-      const mode = interaction.options.getString('mode').toLowerCase();
-      const currentConfig = loadConfig();
-      if (!currentConfig.thinking_effort) {
-        currentConfig.thinking_effort = { mode: "global", global: "medium", local: {} };
-      }
-      currentConfig.thinking_effort.mode = mode;
-      saveConfig(currentConfig);
-      const desc = mode === "global"
-        ? `All models will use the global setting (\`${currentConfig.thinking_effort.global || "medium"}\`).`
-        : `Each model will use its local setting (or fall back to \`${currentConfig.thinking_effort.global || "medium"}\`).`;
-      return interaction.reply({ content: `✅ Thinking effort mode set to \`${mode}\`.\n${desc}`, flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "thinking_check") {
-      const currentConfig = loadConfig();
-      const te = currentConfig.thinking_effort || { mode: "global", global: "medium", local: {} };
-      const embed = new EmbedBuilder()
-        .setColor(0x2F3136)
-        .setTitle("🧠 Thinking Effort Configuration")
-        .addFields(
-          { name: "Current Mode", value: `\`${te.mode || "global"}\``, inline: true },
-          { name: "Global Setting", value: `\`${te.global || "medium"}\``, inline: true },
-          { name: "Show Thinking", value: `\`${resolveShowThinkingMode(currentConfig)}\``, inline: true },
-          { name: "Thinking Window (non-Gemini)", value: `\`${currentConfig.thinking_window !== false ? "ON" : "OFF"}\``, inline: true },
-        );
-
-      const localMap = te.local || {};
-      const localEntries = Object.entries(localMap);
-      if (localEntries.length > 0) {
-        const localDisplay = localEntries.map(([m, eff]) => `• \`${m}\` → \`${eff}\``).join("\n");
-        embed.addFields({ name: "Local Model Overrides", value: localDisplay, inline: false });
-      } else {
-        embed.addFields({ name: "Local Model Overrides", value: "*(none configured)*", inline: false });
-      }
-
-      embed.setFooter({
-        text: (te.mode === "global")
-          ? "Currently active: global setting for all models"
-          : "Currently active: local overrides (unconfigured models use global)"
-      });
-      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-    }
-
-    if (interaction.commandName === "thinking_show") {
-      const mode = interaction.options.getString('mode').toLowerCase();
-      const currentConfig = loadConfig();
-      currentConfig.show_thinking = mode;
-      saveConfig(currentConfig);
-      const descriptions = {
-        off: "Thinking is hidden from chat (AI still thinks internally).",
-        spoiler: "AI thinking will be shown inside `||spoiler||` tags above the reply.",
-        visible: "AI thinking will be shown in a visible blockquote above the reply.",
-        embed: "AI thinking will be shown in a separate embed alongside the reply.",
-      };
-      return interaction.reply({
-        content: `✅ \`show_thinking\` set to \`${mode}\`.\n${descriptions[mode] || ""}`,
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-
-    if (interaction.commandName === "feedback") {
-      const enabledOpt = interaction.options.getString('enabled');
-      const currentConfig = loadConfig();
-      if (enabledOpt) {
-        const isEnabled = enabledOpt === "on";
-        currentConfig.feedback_system = isEnabled;
-        saveConfig(currentConfig);
-        return interaction.reply({
-          content: `✅ Feedback system has been turned **${isEnabled ? "ON" : "OFF"}**. ${isEnabled ? "The bot will react with ⬆️ and ⬇️ to rate its responses." : "Rating reactions disabled."}`,
-          flags: MessageFlags.Ephemeral
-        });
-      } else {
-        const isEnabled = currentConfig.feedback_system !== false;
-        const currentFb = getLatestFeedback(interaction.channelId);
-        const fbInfo = currentFb
-          ? `Latest response score in this channel: **${currentFb.score > 0 ? "+" + currentFb.score : currentFb.score}** (⬆️ +${currentFb.upvotes}, ⬇️ -${currentFb.downvotes})`
-          : "No feedback recorded for this channel yet.";
-        return interaction.reply({
-          content: `📊 Feedback system status: **${isEnabled ? "ON" : "OFF"}**\n${fbInfo}`,
-          flags: MessageFlags.Ephemeral
-        });
-      }
-    }
+      .setColor(0x5865F2)
+      .setTitle("🧭 Advanced Routing Status")
+      .addFields(fields.slice(0, 25));
+    return await interaction.editReply({ embeds: [embed] });
   }
 
   // ── Donated API Keys Commands (Public) ───────────────────────────────────

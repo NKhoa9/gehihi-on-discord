@@ -1,31 +1,26 @@
 {
-  "flash-lite-series": [
+  "models": [
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite"
-  ],
-  "flash-series": [
+    "gemini-3.1-flash-lite",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
-    "gemini-3-flash-preview"
-  ],
-  "gemini-4-series": [
-    "gemini-4-hydrogen"
-  ],
-  "gemini-2-series": [
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash"
-  ],
-  "gemma-series": [
+    "gemini-3-flash-preview",
+    "gemini-4-hydrogen",
     "gemma-4-31b-it",
-    "gemma-4-24b-a4b-it"
-  ],
-  "live-series": [
+    "gemma-4-24b-a4b-it",
     "gemini-4-live",
     "gemini-3.8-live",
     "gemini-3.8-live-extended-thinking",
-    "gemini-3.1-flash-live-preview"
+    "gemini-3.1-flash-live-preview",
+    "gemini-4-helium",
+    "gemini-decision-1",
+    "gemini-decision-2",
+    "gemini-live-1"
   ],
-  "image-gen-series": [],
-  "video-gen-series": []
+  "routing_groups": [
+    "auto"
+  ]
 }

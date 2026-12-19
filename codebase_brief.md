@@ -14,12 +14,18 @@ Welcome to the Gemini Discord Bot codebase! This document provides a comprehensi
 ## File Structure
 - `src/bot.js` — Main bot logic: Discord client, message handling, Gemini API integration, memory system, slash commands.
 - `src/voice.js` — Voice channel module: Gemini Live WebSocket, audio pipeline, join/leave logic.
-- `settings/models.json` — Model series registry for named model pools.
-- `settings/config.json` — Central configuration file for all quick-change settings (models, rates, voice, etc.).
+- `settings/models.json` — Available models list (`models`) and available routing groups list (`routing_groups`).
+- `settings/config.json` — Technical configuration parameters (logging toggle, history limits, temp memory, response rates, silence threshold).
+- `settings/user_config.json` — User-facing configuration (voice persona, model mode, thinking settings, task models, compare mode, greetings, feedback, disabled channels, scheduled tasks, channel settings, global routing).
+- `settings/auto_routing.json` — The Auto routing group definition (classifier prompt + ordered rules/models). Editable via the admin web.
+- `settings/routing_groups.json` — Custom routing groups (classifier prompt + ordered rules/models).
 - `settings/logging.json` — Logging level, category, and output configuration.
 - `settings/system_prompt.txt` — The core system prompt containing instructions and persona for the AI.
-- `memories.json` — Persistent AI memory storage (per-guild, auto-generated, gitignored).
-- `src/ai/models.js` — Model registry management, series resolution, category and series manipulation.
+- `data/memories.json` — Persistent AI memory storage (per-guild, auto-generated, gitignored).
+- `data/bot.log` — Bot log file (gitignored).
+- `src/ai/models.js` — Available models/routing groups registry management, model resolution, and Google model list fetching.
+- `src/core/routing.js` — Routing groups (Auto + custom), rules/conditions resolution, classifier prompt, global default routing, and per-channel routing settings.
+- `src/core/reset_settings.js` — Global settings reset helpers for the admin web reset panel.
 - `src/ai/router.js` — Dynamic prompt classification, model fallback router, comparison mode, one-shot prompt generation, and RAW AI input/output logging.
 - `src/core/channel_control.js` — Per-channel AI enable/disable management.
 - `src/core/config_schema.js` — Shared config section definitions, field metadata, input parsers, diff calculation, and validation used by both Discord `/config` and the Web Config GUI.
@@ -32,15 +38,15 @@ Welcome to the Gemini Discord Bot codebase! This document provides a comprehensi
 - `src/core/emojis.js` — Server custom emoji awareness, prompt injection, and bidirectional name/ID resolution.
 - `src/core/memory.js` — Persistent per-guild memory tagging (`[MEMORY:ADD]`, `[MEMORY:EDIT]`, `[MEMORY:DELETE]`).
 - `src/media/attachments.js` — Dynamic file attachment handling: accepts any image/audio/video/PDF/code/text file without a hardcoded whitelist, with binary detection fallback.
-- `lib/ran_img/` — Library of random images the bot can send via `[IMG]` tag. Persists across restarts.
-- `lib/gen_img/` — AI-generated images stored here automatically. Gitignored.
+- `artifacts/ran_img/` — Library of random images the bot can send via `[IMG]` tag. Persists across restarts.
+- `artifacts/gen_img/` — AI-generated images stored here automatically. Gitignored.
 - `.env` — Environment secrets (DISCORD_TOKEN, GEMINI_API_KEY).
 - `context.md` — This file.
 
 ## Core Features & Architecture
 
-### 1. Centralized Configuration (`config.json`)
-All tunable settings live in `config.json` for quick changes without touching code:
+### 1. Split Configuration (`settings/config.json` & `settings/user_config.json`)
+Settings are split between technical parameters in `settings/config.json` and easy user-facing preferences in `settings/user_config.json` (merged transparently by `loadConfig()` and split back on `saveConfig()`):
 - `logging` — Toggle file logging on/off (default: `true`). Console logging always remains active regardless of this setting.
 - `debug_logging` — Toggle ultra-detailed step-by-step debug logging (default: `true`).
 - `show_errors_in_chat` — If `false`, massive model fallback errors are hidden from the Discord chat and replaced with a compact warning, keeping chat clean (default: `false`).
@@ -49,7 +55,6 @@ All tunable settings live in `config.json` for quick changes without touching co
 - `random_appear_rate` — Probability (0–1) of the bot spontaneously responding to unmentioned messages in random mode, or base rate in smart mode (default: 0.2).
 - `silence_duration_ms` — Voice silence threshold before the bot considers the user done speaking (default: 200).
 - `voice_name` — Gemini Live voice persona (e.g., "Aoede", "Charon", "Fenrir", "Kore", "Puck").
-- `model_mode` — Default model selection preference (`flash` vs `flash-lite`).
 - `max_continuation` — Maximum number of `[CONTINUE]` multi-message follow-ups per reply (default: `3`).
 - `thinking_window` — Enables `<think>...</think>` scratchpad for non-Gemini models (default: `true`).
 - `show_thinking` — Controls displaying AI thoughts in chat: `"off"`, `"spoiler"`, `"visible"`, or `"embed"` (default: `"off"`).
@@ -71,7 +76,8 @@ To optimize API usage and provide the best answers, the bot uses a dynamic model
 - **Model Series & Pools (`models.json`)**: Models are grouped into series (e.g., `flash-lite-series`, `flash-series`, `gemma-series`, or custom series). Task categories reference series or concrete model names.
 - **Auto-Fallback & Retries**: The bot attempts models in priority order, retrying on 429 errors with exponential backoff before failing over to fallback models and donated keys.
 - **Side-by-Side Model Comparison Mode**: Admins can enable comparison mode (`/compare`) with a list of models (`/compare_add`, `/compare_remove`, `/compare_models`). In this mode, the bot queries all selected models simultaneously and sends side-by-side color-coded embeds.
-- **Raw Input & Output Logging**: Complete logging of the raw AI input (conversation turns, roles, attachments) and raw AI response (before tag stripping) to console and `bot.log`. System instruction is captured at DEBUG level.
+- **Raw Input & Output Logging**: Complete logging of the raw AI input (conversation turns, roles, attachments) and raw AI response (before tag stripping) to console and `data/bot.log`. System instruction is captured at DEBUG level.
+- **Routing Groups**: Auto (stored in `settings/auto_routing.json`) classifies each message with Gemini Decision into a numbered rule, then tries that rule's ordered model list with later rules as fallbacks. Custom routing groups (`settings/routing_groups.json`) support their own classifier prompt, ordered rules/models, thinking effort, search toggle, and condition matching (keywords, attachments, live). Global default routing can be set to Auto, a routing group, or a specific model via `/global_setting` or the admin web; per-channel overrides via `/channel_setting` or the admin web; `/channel_reset` resets a channel to defaults.
 
 ### 3. Custom Model Series & Task Categories
 Users and admins have complete flexibility over model categorization:
@@ -95,7 +101,7 @@ The bot can autonomously send periodic messages or announcements:
   - `/schedule_remove [id]` — Remove a scheduled task.
   - `/schedule_toggle [id]` — Pause or resume a scheduled task.
   - `/schedule_list` — View all configured scheduled tasks with status and schedule info.
-- **Persistence**: Scheduled tasks are saved in `config.json` and automatically re-initialized when the bot boots up.
+- **Persistence**: Scheduled tasks are saved in `user_config.json` and automatically re-initialized when the bot boots up.
 
 ### 6. New Member AI Greetings
 When someone joins the server (`guildMemberAdd`):
@@ -152,20 +158,18 @@ Persistent AI memory stored in `memories.json` with a two-tier classification:
 
 ### 12. Admin, Moderation & Utility Commands
 **Admin Commands (Requires User ID to be in `ADMINS` inside `.env`)**:
+- `/admin_web` — Sends an ephemeral link/button to open the Admin Web Dashboard.
 - `/reset_memory` — Completely wipes the AI's saved memories for the server.
 - `/pause_ai` — Toggles pausing/unpausing the AI from generating text responses globally.
-- `/config` — Opens an interactive ephemeral configuration hub with section dropdowns, pre-filled modals, validation with draft-preserving retry, a raw `config.json` editor, and Confirm/Cancel diff preview before saving.
-- `/config_check` — Displays the complete bot configuration, model categories, series pools, disabled channels, and scheduled tasks in rich embeds (auto-chunked at 25 fields).
-- `/thinking_set` / `/thinking_mode` / `/thinking_check` / `/thinking_show` — Manages thinking effort (`low`/`medium`/`high`, global vs. local) and chat thinking display (`off`/`spoiler`/`visible`/`embed`).
-- `/feedback` — Toggles the `⬆️`/`⬇️` AI response feedback reaction system.
+- `/pause_temp [time]` / `/unpause_temp` — Temporarily pauses or resumes AI text responses.
 - `/logs [lines]` — Views recent log entries.
-- `/disable_ai [channel]` — Disables AI responses in a channel.
-- `/enable_ai [channel]` — Re-enables AI responses in a channel.
-- `/schedule_add` / `/schedule_remove` / `/schedule_toggle` / `/schedule_list` — Manages scheduled AI messages.
-- `/series_create` / `/series_delete` / `/series_add` / `/series_remove` / `/series_move` / `/series_list` — Manages model series in `models.json`.
-- `/category_create` / `/category_delete` / `/model_add` / `/model_remove` / `/model_move` / `/set_models` — Manages task categories in `config.json`.
-- `/compare` / `/compare_add` / `/compare_remove` / `/compare_models` — Manages multi-model side-by-side comparison mode.
 - `/add_image [name] [url|file]` — Adds an image to the bot's library.
+- `/global_setting [set|check|reset]` — [Admin] Sets the global default model/routing group and thinking effort override.
+- `/channel_setting [set|check|reset]` / `/channel_reset` — Set or reset a channel's model/routing group and thinking effort (normal users).
+- `/routing_check [group] [probe]` — View routing groups and rate-limit status.
+- `/echo [text]` — Safely echo text without pings.
+
+*(Configuration, model routing, thinking effort, logging config, disabled channels, comparison mode, feedback toggle, and scheduled tasks are managed through the Admin Web Dashboard via `/admin_web`.)*
 
 **Utility & Moderation Commands**:
 - `/ping` — Checks bot latency.
@@ -179,7 +183,7 @@ Persistent AI memory stored in `memories.json` with a two-tier classification:
 ### 13. Web Configuration Dashboard (`src/web/`)
 `bot.js` starts a lightweight built-in `http` server alongside the Discord client (`startWebServer`) to manage bot configuration from a browser:
 - **Shared Validation**: Reuses `src/core/config_schema.js` and `src/utils/config.js` so section edits and raw `config.json` edits go through the same validation and diff-confirmation flow as `/config`.
-- **Full Admin Parity**: Covers global AI pause/resume (`/pause_ai`), disabled channels (`/disable_ai`, `/enable_ai`), thinking effort & local model overrides (`/thinking_*`), model series/task pools & comparison mode (`/series_*`, `/model_*`, `/category_*`, `/compare*`), logging config & `bot.log` viewer (`/log_config`, `/logs`), and scheduled tasks (`/schedule_*`).
+- **Full Admin Parity**: Covers global AI pause/resume (`/pause_ai`), disabled channels (`/disable_ai`, `/enable_ai`), thinking effort & local model overrides, global default routing, per-channel routing overrides, full routing group editing (rules, ordered models, conditions, classifier prompt, including Auto), reset settings panel, available models/routing groups catalog, comparison mode, logging config & `data/bot.log` viewer, and scheduled tasks.
 - **Authentication**: Protected by `WEB_PASSWORD` (or ephemeral startup token) and/or Discord OAuth2 checked against `ADMINS`.
 
 ## Environment Variables (.env)
@@ -188,7 +192,6 @@ Persistent AI memory stored in `memories.json` with a two-tier classification:
 - `ADMINS`: Comma-separated Discord User IDs authorized for admin commands and Discord OAuth2 web login.
 - `PORT` / `WEB_PORT`: Port for the built-in Web Config GUI server (defaults to `3000`).
 - `WEB_HOST`: Bind address for the Web Config GUI server (defaults to `0.0.0.0`).
-- `WEB_ENABLED`: Set to `false` to disable the Web Config GUI server.
 - `WEB_PASSWORD` (or `WEB_ADMIN_TOKEN`): Admin password/token for Web Config GUI login (if unset and OAuth2 is disabled, an ephemeral startup token is logged to the console).
 - `WEB_SESSION_SECRET`: Secret used to sign Web Config GUI session cookies (auto-generated per boot if omitted).
 - `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `WEB_OAUTH_REDIRECT_URI`: Optional Discord OAuth2 credentials for "Login with Discord" in the Web Config GUI.

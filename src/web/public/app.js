@@ -1,6 +1,8 @@
 const state = {
   app: null,
   pendingConfirm: null,
+  autoFetchedGoogle: false,
+  routingEditor: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -82,6 +84,7 @@ function populateChannelSelects() {
   for (const [selectId, inputId] of [
     ["disable-channel-select", "disable-channel-input"],
     ["sched-channel-select", "sched-channel-input"],
+    ["channel-routing-select", "channel-routing-id"],
   ]) {
     const sel = $(selectId);
     const inp = $(inputId);
@@ -122,9 +125,11 @@ function renderTopbar() {
 }
 
 function renderOverview() {
-  const { config, bot, logging, scheduledTasks } = state.app;
+  const { config, logging, scheduledTasks, keys } = state.app;
   const te = config.thinking_effort || { mode: "global", global: "medium", local: {} };
   const activeLevels = Object.entries(logging.config.levels || {}).filter(([, v]) => v).map(([k]) => k).join(", ") || "none";
+  const hardcodedCount = keys?.hardcoded?.length || 0;
+  const donatedCount = keys?.donated?.length || 0;
   const cards = [
     {
       title: "Response Mode",
@@ -132,9 +137,9 @@ function renderOverview() {
       sub: `Random rate: ${config.random_appear_rate ?? 0.2} • Max history: ${config.max_history ?? 30}`,
     },
     {
-      title: "Model & Thinking",
-      value: `${config.model_mode || "flash-lite"} (${te.mode || "global"}: ${te.global || "medium"})`,
-      sub: `Show thinking: ${config.show_thinking || "off"}`,
+      title: "Thinking Effort",
+      value: `${te.mode || "global"}: ${te.global || "medium"}`,
+      sub: `Show thinking: ${config.show_thinking || "off"} • Window: ${config.thinking_window !== false ? "ON" : "OFF"}`,
     },
     {
       title: "Memory & Greet",
@@ -145,6 +150,11 @@ function renderOverview() {
       title: "Logging & Scheduler",
       value: logging.master ? "Logging ON" : "Logging OFF",
       sub: `Levels: ${activeLevels} • Tasks: ${scheduledTasks.length}`,
+    },
+    {
+      title: "API Keys",
+      value: `${hardcodedCount} primary • ${donatedCount} donated`,
+      sub: hardcodedCount + donatedCount > 0 ? "Active for AI & Google fetch" : "No keys configured",
     },
   ];
 
@@ -319,10 +329,877 @@ function renderThinking() {
   });
 }
 
+function getAvailableModelEntries() {
+  const { config, models, googleModels } = state.app || {};
+  const map = new Map();
+
+  for (const gm of googleModels?.models || []) {
+    if (!gm?.id) continue;
+    map.set(gm.id, {
+      id: gm.id,
+      sub: gm.displayName && gm.displayName !== gm.id ? `${gm.displayName} (Google)` : "Google Gemini API",
+    });
+  }
+
+  for (const m of state.app?.availableModels || []) {
+    if (m && !map.has(m)) {
+      map.set(m, { id: m, sub: "Available model" });
+    }
+  }
+
+  for (const list of Object.values(models || {})) {
+    for (const m of list || []) {
+      if (m && !map.has(m)) {
+        map.set(m, { id: m, sub: "From models.json" });
+      }
+    }
+  }
+
+  const seriesSet = new Set(Object.keys(models || {}));
+  for (const list of Object.values(config?.models || {})) {
+    for (const item of list || []) {
+      if (item && !seriesSet.has(item) && !map.has(item)) {
+        map.set(item, { id: item, sub: "From user_config.json" });
+      }
+    }
+  }
+
+  return [...map.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function renderAddDropdownMarkup(kind, target, label = "+ Add") {
+  return `
+    <div class="add-dropdown" data-picker-kind="${escapeHtml(kind)}" data-picker-target="${escapeHtml(target)}">
+      <button type="button" class="btn btn-xs btn-primary add-dropdown-trigger">${escapeHtml(label)}</button>
+      <div class="add-dropdown-menu hidden">
+        <input type="text" class="add-dropdown-search" placeholder="Filter or type custom ID..." />
+        <div class="add-dropdown-options"></div>
+      </div>
+    </div>
+  `;
+}
+
+function closeAllAddDropdowns(exceptEl = null) {
+  document.querySelectorAll(".add-dropdown-menu").forEach((menu) => {
+    if (exceptEl && menu === exceptEl) return;
+    menu.classList.add("hidden");
+  });
+}
+
+function buildPickerGroups(kind, target) {
+  const { config, models } = state.app || {};
+  const allModels = getAvailableModelEntries();
+  const seriesNames = Object.keys(models || {}).sort((a, b) => a.localeCompare(b));
+
+  if (kind === "task") {
+    const existing = new Set(config?.models?.[target] || []);
+    return [
+      {
+        title: "📦 Series Pools",
+        items: seriesNames
+          .filter((s) => !existing.has(s))
+          .map((s) => ({
+            value: s,
+            sub: `${(models[s] || []).length} model(s) in pool`,
+          })),
+      },
+      {
+        title: "🌐 Models",
+        items: allModels
+          .filter((m) => !existing.has(m.id))
+          .map((m) => ({ value: m.id, sub: m.sub })),
+      },
+    ];
+  }
+
+  if (kind === "series") {
+    const existing = new Set(models?.[target] || []);
+    return [
+      {
+        title: "🌐 Models",
+        items: allModels
+          .filter((m) => !existing.has(m.id))
+          .map((m) => ({ value: m.id, sub: m.sub })),
+      },
+    ];
+  }
+
+  if (kind === "compare") {
+    const existing = new Set(config?.model_compare?.models || []);
+    return [
+      {
+        title: "📦 Series Pools",
+        items: seriesNames
+          .filter((s) => !existing.has(s))
+          .map((s) => ({
+            value: s,
+            sub: `${(models[s] || []).length} model(s) in pool`,
+          })),
+      },
+      {
+        title: "🌐 Models",
+        items: allModels
+          .filter((m) => !existing.has(m.id))
+          .map((m) => ({ value: m.id, sub: m.sub })),
+      },
+    ];
+  }
+
+  return [];
+}
+
+function renderPickerOptions(container, kind, target, query = "") {
+  const optionsEl = container.querySelector(".add-dropdown-options");
+  const q = query.trim().toLowerCase();
+  const groups = buildPickerGroups(kind, target);
+  let html = "";
+  let totalMatched = 0;
+  let exactMatch = false;
+
+  for (const grp of groups) {
+    const filtered = grp.items.filter((item) => {
+      if (!q) return true;
+      return item.value.toLowerCase().includes(q) || (item.sub || "").toLowerCase().includes(q);
+    });
+    if (filtered.length === 0) continue;
+    totalMatched += filtered.length;
+    if (filtered.some((i) => i.value.toLowerCase() === q)) exactMatch = true;
+
+    html += `<div class="add-dropdown-group">${escapeHtml(grp.title)}</div>`;
+    html += filtered.map((item) => `
+      <button type="button" class="add-dropdown-item" data-pick-value="${escapeHtml(item.value)}">
+        <span class="item-title">${escapeHtml(item.value)}</span>
+        ${item.sub ? `<span class="item-sub">${escapeHtml(item.sub)}</span>` : ""}
+      </button>
+    `).join("");
+  }
+
+  if (totalMatched === 0 && !q) {
+    html = `<div class="add-dropdown-empty">No remaining options. Click "Fetch Models from Google" above or type a custom ID.</div>`;
+  }
+
+  const trimmedRaw = query.trim();
+  if (trimmedRaw && !exactMatch) {
+    html += `
+      <div class="add-dropdown-group">Custom</div>
+      <button type="button" class="add-dropdown-item" data-pick-value="${escapeHtml(trimmedRaw)}">
+        <span class="item-title">+ Add "${escapeHtml(trimmedRaw)}"</span>
+        <span class="item-sub">Use custom model or series ID</span>
+      </button>
+    `;
+  }
+
+  optionsEl.innerHTML = html;
+  optionsEl.querySelectorAll("[data-pick-value]").forEach((btn) => {
+    btn.onclick = async () => {
+      const value = btn.dataset.pickValue;
+      closeAllAddDropdowns();
+      if (kind === "task") {
+        await postModelAction("/api/models/task", { action: "add_item", category: target, item: value });
+      } else if (kind === "series") {
+        await postModelAction("/api/models/series", { action: "add_model", series: target, model: value });
+      } else if (kind === "compare") {
+        const current = state.app.config.model_compare?.models || [];
+        if (!current.includes(value)) {
+          await updateCompare({ models: [...current, value] });
+        }
+      }
+    };
+  });
+}
+
+function bindAddDropdowns() {
+  document.querySelectorAll(".add-dropdown").forEach((wrap) => {
+    const trigger = wrap.querySelector(".add-dropdown-trigger");
+    const menu = wrap.querySelector(".add-dropdown-menu");
+    const search = wrap.querySelector(".add-dropdown-search");
+    const kind = wrap.dataset.pickerKind;
+    const target = wrap.dataset.pickerTarget;
+
+    trigger.onclick = (e) => {
+      e.stopPropagation();
+      const wasHidden = menu.classList.contains("hidden");
+      closeAllAddDropdowns();
+      if (wasHidden) {
+        search.value = "";
+        renderPickerOptions(wrap, kind, target, "");
+        menu.classList.remove("hidden");
+        search.focus();
+      }
+    };
+
+    menu.onclick = (e) => e.stopPropagation();
+    search.oninput = () => renderPickerOptions(wrap, kind, target, search.value);
+    search.onkeydown = (e) => {
+      if (e.key === "Escape") {
+        closeAllAddDropdowns();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const first = wrap.querySelector(".add-dropdown-item[data-pick-value]");
+        if (first) first.click();
+      }
+    };
+  });
+}
+
+
+function renderAvailableCatalog() {
+  const models = state.app?.availableModels || [];
+  const groups = state.app?.availableRoutingGroups || [];
+  const google = state.app?.googleModels?.models || [];
+  const routingGroupNames = Object.keys(state.app?.routingGroups || {});
+
+  const modelIds = [...new Set([...google.map((g) => g.id), ...models])].filter(Boolean).sort();
+  const modelsPanel = $("available-models-panel");
+  if (modelsPanel) {
+    modelsPanel.innerHTML = modelIds.length === 0
+      ? `<span class="muted small">No models yet. Click "Fetch Models from Google" above.</span>`
+      : modelIds.map((id) => {
+          const active = models.includes(id);
+          return `<button type="button" class="chip chip-toggle ${active ? "chip-active" : ""}" data-toggle-kind="model" data-toggle-id="${escapeHtml(id)}" title="${active ? "Click to remove" : "Click to add"}">${active ? "✓ " : ""}${escapeHtml(id)}</button>`;
+        }).join("");
+  }
+
+  const groupsPanel = $("available-groups-panel");
+  if (groupsPanel) {
+    groupsPanel.innerHTML = routingGroupNames.length === 0
+      ? `<span class="muted small">No routing groups configured.</span>`
+      : routingGroupNames.map((name) => {
+          const active = groups.includes(name);
+          return `<button type="button" class="chip chip-toggle ${active ? "chip-active" : ""}" data-toggle-kind="routing_group" data-toggle-id="${escapeHtml(name)}" title="${active ? "Click to remove" : "Click to add"}">${active ? "✓ " : ""}${escapeHtml(name)}</button>`;
+        }).join("");
+  }
+
+  document.querySelectorAll("[data-toggle-kind]").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const res = await api("/api/models/available/toggle", {
+          method: "POST",
+          body: JSON.stringify({ kind: btn.dataset.toggleKind, id: btn.dataset.toggleId }),
+        });
+        if (state.app) {
+          state.app.availableModels = res.availableModels;
+          state.app.availableRoutingGroups = res.availableRoutingGroups;
+          renderAvailableCatalog();
+        }
+        showToast(res.added ? `Added ${btn.dataset.toggleId}.` : `Removed ${btn.dataset.toggleId}.`, "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  });
+}
+
+
+function describeRoutingRuleConditions(rule) {
+  const c = rule.conditions || {};
+  const parts = [];
+  if (Array.isArray(c.keywords) && c.keywords.length) parts.push(`keywords: ${c.keywords.join(", ")}`);
+  if (c.hasAttachments !== undefined) parts.push(`attachments: ${c.hasAttachments}`);
+  if (c.hasLive !== undefined) parts.push(`live: ${c.hasLive}`);
+  return parts.join(" • ");
+}
+
+function renderRoutingGroups() {
+  const groups = state.app?.routingGroups || {};
+  const el = $("routing-groups-list");
+  if (!el) return;
+
+  // Auto is the built-in default and is managed in the Danger Zone tab.
+  const entries = Object.entries(groups).filter(([name]) => name !== "auto");
+  if (entries.length === 0) {
+    el.innerHTML = `<span class="muted small">No custom routing groups yet. The built-in Auto group is managed in the Danger Zone tab.</span>`;
+    return;
+  }
+  el.innerHTML = entries.map(([name, group]) => {
+    const isAuto = name === "auto";
+    const rules = Array.isArray(group.rules) ? group.rules : [];
+    return `
+      <div class="pool-box">
+        <div class="pool-header">
+          <div>
+            <strong>${escapeHtml(name)}</strong>
+            ${isAuto ? `<span class="pill pill-muted">built-in • settings/auto_routing.json</span>` : ""}
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs btn-secondary" data-edit-group="${escapeHtml(name)}">Edit</button>
+            ${isAuto ? "" : `<button type="button" class="btn btn-xs btn-ghost" data-delete-group="${escapeHtml(name)}">Delete Group</button>`}
+          </div>
+        </div>
+        <div class="muted small">${escapeHtml(group.description || "")}</div>
+        ${(group.classifierModels || []).length ? `<div class="small"><span class="muted">Classifier models:</span> <code>${escapeHtml(group.classifierModels.join(", "))}</code></div>` : ""}
+        ${group.prompt ? `<details><summary class="small muted">Classifier prompt</summary><pre class="log-viewer" style="margin-top:.4rem">${escapeHtml(group.prompt)}</pre></details>` : ""}
+        <div class="pool-items">
+          ${rules.length === 0 ? `<span class="muted small">(no rules yet - edit this group to add rules)</span>` : rules.map((rule, idx) => {
+            const cond = describeRoutingRuleConditions(rule);
+            return `
+              <div class="pool-item">
+                <span>
+                  <strong>${idx + 1}. ${escapeHtml(rule.name)}</strong>
+                  ${rule.description ? `<span class="muted small"> — ${escapeHtml(rule.description)}</span>` : ""}
+                  <br/>
+                  <code>${escapeHtml((rule.models || []).join(" → "))}</code>
+                  <span class="pill pill-muted">effort: ${escapeHtml(rule.thinkingEffort || "auto")}</span>
+                  ${rule.useSearch ? `<span class="pill pill-muted">search</span>` : ""}
+                  <span class="pill pill-muted">priority: ${escapeHtml(rule.priority ?? "-")}</span>
+                  ${cond ? `<br/><span class="muted small">${escapeHtml(cond)}</span>` : ""}
+                </span>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  el.querySelectorAll("[data-edit-group]").forEach((btn) => {
+    btn.onclick = () => {
+      const name = btn.dataset.editGroup;
+      const group = (state.app?.routingGroups || {})[name];
+      if (!group) return;
+      state.routingEditor = cloneGroupForEditor(name, group, false);
+      renderRoutingGroupsEditor();
+      $("routing-editor-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+  });
+
+  el.querySelectorAll("[data-delete-group]").forEach((btn) => {
+    btn.onclick = async () => {
+      const name = btn.dataset.deleteGroup;
+      if (!window.confirm(`Delete routing group "${name}"?`)) return;
+      try {
+        await api("/api/routing/group", { method: "POST", body: JSON.stringify({ action: "delete", name }) });
+        if (state.routingEditor?.originalName === name) state.routingEditor = null;
+        showToast("Routing group deleted.", "success");
+        await loadState();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+}
+
+function renderAutoGroup() {
+  const el = $("auto-groups-list");
+  if (!el) return;
+  const group = state.app?.routingGroups?.auto;
+  if (!group) {
+    el.innerHTML = `<span class="muted small">Auto group not available.</span>`;
+    return;
+  }
+  const rules = Array.isArray(group.rules) ? group.rules : [];
+  el.innerHTML = `
+    <div class="pool-box">
+      <div class="pool-header">
+        <div>
+          <strong>auto</strong>
+          <span class="pill pill-muted">built-in • settings/auto_routing.json</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-secondary" data-edit-auto>Edit Auto</button>
+      </div>
+      <div class="muted small">${escapeHtml(group.description || "")}</div>
+      ${(group.classifierModels || []).length ? `<div class="small"><span class="muted">Classifier models:</span> <code>${escapeHtml(group.classifierModels.join(", "))}</code></div>` : ""}
+      ${group.prompt ? `<details><summary class="small muted">Classifier prompt</summary><pre class="log-viewer" style="margin-top:.4rem">${escapeHtml(group.prompt)}</pre></details>` : ""}
+      <div class="pool-items">
+        ${rules.length === 0 ? `<span class="muted small">(no rules)</span>` : rules.map((rule, idx) => `
+          <div class="pool-item">
+            <span>
+              <strong>${idx + 1}. ${escapeHtml(rule.name)}</strong>
+              <br/>
+              <code>${escapeHtml((rule.models || []).join(" → "))}</code>
+              <span class="pill pill-muted">effort: ${escapeHtml(rule.thinkingEffort || "auto")}</span>
+              ${rule.useSearch ? `<span class="pill pill-muted">search</span>` : ""}
+            </span>
+          </div>
+        `).join("")}
+      </div>
+    </div>`;
+  const editBtn = el.querySelector("[data-edit-auto]");
+  if (editBtn) {
+    editBtn.onclick = () => {
+      state.routingEditor = cloneGroupForEditor("auto", group, false);
+      renderRoutingGroupsEditor();
+      $("auto-editor-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+  }
+}
+
+function blankRoutingRule() {
+  return {
+    name: "",
+    description: "",
+    models: [],
+    thinkingEffort: "auto",
+    useSearch: false,
+    priority: null,
+    conditions: { keywords: [], hasAttachments: undefined, hasLive: undefined },
+  };
+}
+
+function cloneGroupForEditor(name, group, isNew = false) {
+  return {
+    originalName: isNew ? null : name,
+    name: isNew ? "" : name,
+    description: group?.description || "",
+    classifierModels: [...(group?.classifierModels || [])],
+    prompt: group?.prompt || "",
+    rules: (group?.rules || []).map((rule) => ({
+      name: rule.name || "",
+      description: rule.description || "",
+      models: [...(rule.models || [])],
+      thinkingEffort: rule.thinkingEffort || "auto",
+      useSearch: Boolean(rule.useSearch),
+      priority: rule.priority ?? null,
+      conditions: {
+        keywords: Array.isArray(rule.conditions?.keywords) ? [...rule.conditions.keywords] : [],
+        hasAttachments: rule.conditions?.hasAttachments,
+        hasLive: rule.conditions?.hasLive,
+      },
+    })),
+  };
+}
+
+function renderRuleEditor(rule, rIdx, totalRules) {
+  const effortOptions = ["auto", "low", "medium", "high"].map((eff) =>
+    `<option value="${eff}" ${String(rule.thinkingEffort || "auto") === eff ? "selected" : ""}>${eff}</option>`
+  ).join("");
+  const kw = Array.isArray(rule.conditions?.keywords) ? rule.conditions.keywords.join(", ") : "";
+  const triSelect = (current) => {
+    const val = current === undefined ? "" : String(current);
+    return `
+      <option value="" ${val === "" ? "selected" : ""}>any</option>
+      <option value="true" ${val === "true" ? "selected" : ""}>true (must have)</option>
+      <option value="false" ${val === "false" ? "selected" : ""}>false (must NOT have)</option>
+    `;
+  };
+  const modelsHtml = rule.models.length === 0
+    ? `<span class="muted small">No models added yet.</span>`
+    : rule.models.map((m, mIdx) => `
+        <span class="chip">
+          <code>${escapeHtml(m)}</code>
+          <button type="button" data-model-action="up" data-rule-idx="${rIdx}" data-model-idx="${mIdx}" ${mIdx === 0 ? "disabled" : ""} title="Move up">↑</button>
+          <button type="button" data-model-action="down" data-rule-idx="${rIdx}" data-model-idx="${mIdx}" ${mIdx === rule.models.length - 1 ? "disabled" : ""} title="Move down">↓</button>
+          <button type="button" data-model-action="remove" data-rule-idx="${rIdx}" data-model-idx="${mIdx}" title="Remove">✕</button>
+        </span>
+      `).join("");
+
+  return `
+    <div class="rule-box" data-rule-box="${rIdx}">
+      <div class="rule-header">
+        <strong>Rule ${rIdx + 1}</strong>
+        <div class="btn-group">
+          <button type="button" class="btn btn-xs btn-secondary" data-rule-action="up" data-rule-idx="${rIdx}" ${rIdx === 0 ? "disabled" : ""}>↑ Move Up</button>
+          <button type="button" class="btn btn-xs btn-secondary" data-rule-action="down" data-rule-idx="${rIdx}" ${rIdx === totalRules - 1 ? "disabled" : ""}>↓ Move Down</button>
+          <button type="button" class="btn btn-xs btn-danger" data-rule-action="remove" data-rule-idx="${rIdx}">Remove Rule</button>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>Rule Name</span>
+          <input type="text" data-rule-field="name" data-rule-idx="${rIdx}" value="${escapeHtml(rule.name)}" placeholder="e.g. complex_tasks" />
+        </label>
+        <label class="field">
+          <span>Description / When To Use</span>
+          <input type="text" data-rule-field="description" data-rule-idx="${rIdx}" value="${escapeHtml(rule.description)}" placeholder="Describe this rule (also shown to classifier via the prompt)" />
+        </label>
+        <label class="field">
+          <span>Thinking Effort</span>
+          <select data-rule-field="thinkingEffort" data-rule-idx="${rIdx}">${effortOptions}</select>
+        </label>
+        <label class="field">
+          <span>Priority</span>
+          <input type="number" data-rule-field="priority" data-rule-idx="${rIdx}" value="${rule.priority ?? ""}" placeholder="auto" />
+        </label>
+        <label class="field checkbox-field">
+          <input type="checkbox" data-rule-field="useSearch" data-rule-idx="${rIdx}" ${rule.useSearch ? "checked" : ""} />
+          <span>Enable Google Search</span>
+        </label>
+      </div>
+      <div class="rule-models">
+        <strong class="small">Models (ordered fallback list)</strong>
+        <div class="chip-list">${modelsHtml}</div>
+        <div class="inline-form compact">
+          <input type="text" class="routing-model-input" data-rule-idx="${rIdx}" list="known-models-datalist" placeholder="Model ID to add (comma separated ok)" />
+          <button type="button" class="btn btn-xs btn-primary" data-rule-action="add-model" data-rule-idx="${rIdx}">+ Add Model</button>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>Condition: Keywords (comma separated, optional)</span>
+          <input type="text" data-rule-condition="keywords" data-rule-idx="${rIdx}" value="${escapeHtml(kw)}" placeholder="e.g. code, math, debug" />
+        </label>
+        <label class="field">
+          <span>Condition: Has Attachments</span>
+          <select data-rule-condition="hasAttachments" data-rule-idx="${rIdx}">${triSelect(rule.conditions?.hasAttachments)}</select>
+        </label>
+        <label class="field">
+          <span>Condition: Has Live / Voice</span>
+          <select data-rule-condition="hasLive" data-rule-idx="${rIdx}">${triSelect(rule.conditions?.hasLive)}</select>
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+function syncRoutingEditorFromDom() {
+  const ed = state.routingEditor;
+  const form = $("routing-editor-form");
+  if (!ed || !form) return;
+  if (ed.originalName !== "auto") {
+    const nameEl = $("routing-edit-name");
+    if (nameEl) ed.name = nameEl.value;
+  }
+  const descEl = $("routing-edit-description");
+  if (descEl) ed.description = descEl.value;
+  const clfEl = $("routing-edit-classifier-models");
+  if (clfEl) ed.classifierModels = clfEl.value.split(",").map(s => s.trim()).filter(Boolean);
+  const promptEl = $("routing-edit-prompt");
+  if (promptEl) ed.prompt = promptEl.value;
+
+  ed.rules.forEach((rule, rIdx) => {
+    const box = form.querySelector(`[data-rule-box="${rIdx}"]`);
+    if (!box) return;
+    const val = (sel) => box.querySelector(sel)?.value ?? "";
+    rule.name = val('[data-rule-field="name"]');
+    rule.description = val('[data-rule-field="description"]');
+    rule.thinkingEffort = val('[data-rule-field="thinkingEffort"]') || "auto";
+    rule.useSearch = Boolean(box.querySelector('[data-rule-field="useSearch"]')?.checked);
+    const priorityRaw = String(val('[data-rule-field="priority"]')).trim();
+    rule.priority = priorityRaw === "" ? null : Number(priorityRaw);
+    rule.conditions = rule.conditions || {};
+    const kwRaw = val('[data-rule-condition="keywords"]');
+    rule.conditions.keywords = kwRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const att = val('[data-rule-condition="hasAttachments"]');
+    rule.conditions.hasAttachments = att === "" ? undefined : att === "true";
+    const live = val('[data-rule-condition="hasLive"]');
+    rule.conditions.hasLive = live === "" ? undefined : live === "true";
+  });
+}
+
+function renderRoutingGroupsEditor() {
+  const ed = state.routingEditor;
+  const autoCard = $("auto-editor-card");
+  const customCard = $("routing-editor-card");
+  const isAutoEdit = Boolean(ed && ed.originalName === "auto");
+  const card = isAutoEdit ? autoCard : customCard;
+
+  // Only one editor is visible at a time.
+  for (const other of [autoCard, customCard]) {
+    if (!other || other === card) continue;
+    other.classList.add("hidden");
+    other.innerHTML = "";
+  }
+
+  if (!card) return;
+  if (!ed) {
+    card.classList.add("hidden");
+    card.innerHTML = "";
+    return;
+  }
+  if ($("routing-editor-form")) {
+    syncRoutingEditorFromDom();
+  }
+  const isAuto = ed.originalName === "auto";
+  const isNew = !ed.originalName;
+  card.classList.remove("hidden");
+  card.innerHTML = `
+    <div class="card-header">
+      <div>
+        <h2>${isNew ? "➕ New Routing Group" : `✏️ Edit Routing Group: ${escapeHtml(ed.originalName)}`}</h2>
+        <p class="muted small">Set the classifier prompt and ordered rules. Each rule maps to an ordered model list (fallbacks are tried in order).</p>
+      </div>
+    </div>
+    <form id="routing-editor-form" class="stack">
+      <div class="form-grid">
+        <label class="field">
+          <span>Group Name</span>
+          <input id="routing-edit-name" type="text" value="${escapeHtml(ed.name)}" ${isAuto ? "readonly" : ""} placeholder="e.g. creative" />
+        </label>
+        <label class="field">
+          <span>Description</span>
+          <input id="routing-edit-description" type="text" value="${escapeHtml(ed.description)}" placeholder="What this group is for" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Classifier Models (comma separated, tried in order)</span>
+        <input id="routing-edit-classifier-models" type="text" list="known-models-datalist" value="${escapeHtml((ed.classifierModels || []).join(", "))}" placeholder="e.g. gemini-decision-1, gemini-3.5-flash-lite" />
+        <span class="help">Models used by Gemini Decision to pick a rule number for this group. Leave empty to fall back to the global default model pool.</span>
+      </label>
+      <label class="field">
+        <span>Classifier Prompt</span>
+        <textarea id="routing-edit-prompt" class="routing-prompt" placeholder="Tell Gemini Decision how to pick a rule number (1-based in rules order). Leave empty to match rules by conditions only.">${escapeHtml(ed.prompt)}</textarea>
+        <span class="help">Gemini Decision receives this prompt plus the user message and replies with a rule number. Leave empty to use condition matching only.</span>
+      </label>
+      <div class="stack">
+        <strong class="small">Rules (order = classifier rule numbers)</strong>
+        <div id="routing-rules-editor" class="stack">
+          ${ed.rules.length === 0 ? `<span class="muted small">No rules yet. Add at least one rule with models.</span>` : ed.rules.map((rule, rIdx) => renderRuleEditor(rule, rIdx, ed.rules.length)).join("")}
+        </div>
+        <div>
+          <button type="button" id="routing-add-rule-btn" class="btn btn-sm btn-secondary">+ Add Rule</button>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="button" id="routing-editor-cancel-btn" class="btn btn-ghost">Cancel</button>
+        <button type="submit" class="btn btn-primary">${isNew ? "Create Routing Group" : "Save Changes"}</button>
+      </div>
+    </form>
+  `;
+
+  $("routing-add-rule-btn").onclick = () => {
+    syncRoutingEditorFromDom();
+    state.routingEditor.rules.push(blankRoutingRule());
+    renderRoutingGroupsEditor();
+  };
+  $("routing-editor-cancel-btn").onclick = () => {
+    state.routingEditor = null;
+    renderRoutingGroupsEditor();
+  };
+
+  card.querySelectorAll('[data-rule-action="up"], [data-rule-action="down"], [data-rule-action="remove"]').forEach((btn) => {
+    btn.onclick = () => {
+      syncRoutingEditorFromDom();
+      const rules = state.routingEditor.rules;
+      const idx = Number(btn.dataset.ruleIdx);
+      const action = btn.dataset.ruleAction;
+      if (action === "remove") rules.splice(idx, 1);
+      else if (action === "up" && idx > 0) [rules[idx - 1], rules[idx]] = [rules[idx], rules[idx - 1]];
+      else if (action === "down" && idx < rules.length - 1) [rules[idx + 1], rules[idx]] = [rules[idx], rules[idx + 1]];
+      renderRoutingGroupsEditor();
+    };
+  });
+
+  card.querySelectorAll('[data-rule-action="add-model"]').forEach((btn) => {
+    btn.onclick = () => {
+      const rIdx = Number(btn.dataset.ruleIdx);
+      const input = card.querySelector(`.routing-model-input[data-rule-idx="${rIdx}"]`);
+      const raw = input?.value || "";
+      syncRoutingEditorFromDom();
+      const rule = state.routingEditor.rules[rIdx];
+      raw.split(",").map((s) => s.trim()).filter(Boolean).forEach((m) => {
+        if (!rule.models.includes(m)) rule.models.push(m);
+      });
+      renderRoutingGroupsEditor();
+    };
+  });
+
+  card.querySelectorAll(".routing-model-input").forEach((input) => {
+    input.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const btn = card.querySelector(`[data-rule-action="add-model"][data-rule-idx="${input.dataset.ruleIdx}"]`);
+        btn?.click();
+      }
+    };
+  });
+
+  card.querySelectorAll("[data-model-action]").forEach((btn) => {
+    btn.onclick = () => {
+      syncRoutingEditorFromDom();
+      const rIdx = Number(btn.dataset.ruleIdx);
+      const mIdx = Number(btn.dataset.modelIdx);
+      const models = state.routingEditor.rules[rIdx].models;
+      const action = btn.dataset.modelAction;
+      if (action === "remove") models.splice(mIdx, 1);
+      else if (action === "up" && mIdx > 0) [models[mIdx - 1], models[mIdx]] = [models[mIdx], models[mIdx - 1]];
+      else if (action === "down" && mIdx < models.length - 1) [models[mIdx + 1], models[mIdx]] = [models[mIdx], models[mIdx + 1]];
+      renderRoutingGroupsEditor();
+    };
+  });
+
+  $("routing-editor-form").onsubmit = async (e) => {
+    e.preventDefault();
+    syncRoutingEditorFromDom();
+    const cur = state.routingEditor;
+    const name = String(cur.name || "").trim();
+    if (!name) {
+      showToast("Group name is required.", "error");
+      return;
+    }
+    for (let i = 0; i < cur.rules.length; i++) {
+      const rule = cur.rules[i];
+      if (!String(rule.name || "").trim()) {
+        showToast(`Rule ${i + 1} needs a name.`, "error");
+        return;
+      }
+      if (!rule.models || rule.models.length === 0) {
+        showToast(`Rule ${i + 1} (${rule.name}) needs at least one model.`, "error");
+        return;
+      }
+    }
+    const rules = cur.rules.map((rule) => {
+      const conditions = {};
+      if (Array.isArray(rule.conditions?.keywords) && rule.conditions.keywords.length) conditions.keywords = rule.conditions.keywords;
+      if (rule.conditions?.hasAttachments !== undefined) conditions.hasAttachments = Boolean(rule.conditions.hasAttachments);
+      if (rule.conditions?.hasLive !== undefined) conditions.hasLive = Boolean(rule.conditions.hasLive);
+      const payloadRule = {
+        name: rule.name.trim(),
+        description: String(rule.description || "").trim(),
+        models: rule.models,
+        thinkingEffort: rule.thinkingEffort || "auto",
+        useSearch: Boolean(rule.useSearch),
+        conditions,
+      };
+      if (rule.priority !== null && rule.priority !== undefined && !Number.isNaN(Number(rule.priority))) {
+        payloadRule.priority = Math.trunc(Number(rule.priority));
+      }
+      return payloadRule;
+    });
+    const payload = {
+      action: "upsert",
+      name,
+      originalName: cur.originalName || undefined,
+      description: String(cur.description || "").trim(),
+      classifierModels: cur.classifierModels || [],
+      prompt: String(cur.prompt || "").trim(),
+      rules,
+    };
+    try {
+      await api("/api/routing/group", { method: "POST", body: JSON.stringify(payload) });
+      state.routingEditor = null;
+      showToast(cur.originalName ? "Routing group saved." : "Routing group created.", "success");
+      await loadState();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+}
+
+function updateGlobalRoutingVisibility() {
+  const mode = $("global-routing-mode")?.value || "auto";
+  $("global-routing-group-field")?.classList.toggle("hidden", mode !== "group");
+  $("global-routing-model-field")?.classList.toggle("hidden", mode !== "model");
+}
+
+function renderGlobalRouting() {
+  const gr = state.app?.globalRouting || { mode: "auto", target: null, thinking_effort: null };
+  const groups = state.app?.routingGroups || {};
+  const modeEl = $("global-routing-mode");
+  if (!modeEl) return;
+  modeEl.value = ["auto", "group", "model"].includes(gr.mode) ? gr.mode : "auto";
+  const groupSel = $("global-routing-group");
+  const names = Object.keys(groups);
+  groupSel.innerHTML = names.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join("");
+  if (gr.mode === "group" && gr.target && names.includes(gr.target)) groupSel.value = gr.target;
+  if (gr.mode === "model") $("global-routing-model").value = gr.target || "";
+  $("global-routing-effort").value = gr.thinking_effort && gr.thinking_effort !== "auto" ? gr.thinking_effort : "";
+  updateGlobalRoutingVisibility();
+  const label = gr.mode === "model"
+    ? `model: ${gr.target}`
+    : gr.mode === "group"
+      ? `group: ${gr.target}`
+      : "Auto group";
+  $("global-routing-status").textContent = `${label}${gr.thinking_effort ? ` • ${gr.thinking_effort}` : ""}`;
+}
+
+function renderChannelRouting() {
+  const settings = state.app?.channelSettings || {};
+  const groups = Object.keys(state.app?.routingGroups || {});
+  const models = state.app?.availableModels || [];
+  const targetList = $("routing-target-datalist");
+  if (targetList) {
+    targetList.innerHTML = [...new Set([...groups, ...models])]
+      .map((v) => `<option value="${escapeHtml(v)}"></option>`).join("");
+  }
+  const listEl = $("channel-routing-list");
+  if (!listEl) return;
+  const entries = Object.entries(settings);
+  if (entries.length === 0) {
+    listEl.innerHTML = `<span class="muted small">No per-channel overrides. All channels use global routing.</span>`;
+    return;
+  }
+  const describe = (s) => {
+    const mode = s?.mode || "default";
+    if (mode === "auto") return "auto routing group";
+    if (mode === "group") return `routing group: ${s.target || "none"}`;
+    if (mode === "model") return `model: ${s.target || "none"}`;
+    return "default (global)";
+  };
+  listEl.innerHTML = entries.map(([channelId, s]) => `
+    <div class="list-row">
+      <div>
+        <strong>${escapeHtml(resolveChannelLabel(channelId))}</strong>
+        <span class="pill pill-muted">${escapeHtml(describe(s))}</span>
+        ${s?.thinking_effort ? `<span class="pill pill-muted">effort: ${escapeHtml(s.thinking_effort)}</span>` : ""}
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-xs btn-secondary" data-edit-channel-routing="${escapeHtml(channelId)}">Edit</button>
+        <button type="button" class="btn btn-xs btn-danger" data-reset-channel-routing="${escapeHtml(channelId)}">Reset to Default</button>
+      </div>
+    </div>
+  `).join("");
+
+  listEl.querySelectorAll("[data-edit-channel-routing]").forEach((btn) => {
+    btn.onclick = () => {
+      const channelId = btn.dataset.editChannelRouting;
+      const s = settings[channelId] || { mode: "default", target: null, thinking_effort: null };
+      $("channel-routing-id").value = channelId;
+      $("channel-routing-mode").value = ["default", "auto", "group", "model"].includes(s.mode) ? s.mode : "default";
+      $("channel-routing-target").value = s.target || "";
+      $("channel-routing-effort").value = s.thinking_effort || "";
+    };
+  });
+
+  listEl.querySelectorAll("[data-reset-channel-routing]").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api("/api/routing/channel", {
+          method: "POST",
+          body: JSON.stringify({ channelId: btn.dataset.resetChannelRouting, action: "reset" }),
+        });
+        showToast("Channel routing reset to default (global) settings.", "success");
+        await loadState();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+}
+
+const RESET_SCOPE_INFO = {
+  channels: { label: "Channel overrides", desc: "Clear every per-channel routing/thinking override" },
+  global_routing: { label: "Global routing", desc: "Reset global default model/group and effort to Auto" },
+  routing_groups: { label: "Routing groups", desc: "Delete all custom groups and reset Auto to its default file" },
+  models: { label: "Models & task categories", desc: "Reset available models list and task category defaults" },
+  logging: { label: "Logging", desc: "Reset logging config to defaults" },
+  config: { label: "Core config", desc: "Reset config.json and user_config.json to defaults" },
+};
+
+function renderResetPanel() {
+  const grid = $("danger-reset-scopes-grid");
+  if (!grid) return;
+  const scopes = state.app?.resetScopes || Object.keys(RESET_SCOPE_INFO);
+  grid.innerHTML = scopes.map((scope) => {
+    const info = RESET_SCOPE_INFO[scope] || { label: scope, desc: "" };
+    return `
+      <label class="checkbox-field" title="${escapeHtml(info.desc)}">
+        <input type="checkbox" data-reset-scope="${escapeHtml(scope)}" checked />
+        <span>${escapeHtml(info.label)}</span>
+      </label>
+    `;
+  }).join("");
+}
+
 function renderModels() {
-  const { config, models } = state.app;
+  const { config, models, googleModels } = state.app;
+  const gModels = googleModels?.models || [];
+  $("google-models-count").textContent = `${gModels.length} model${gModels.length === 1 ? "" : "s"}`;
+  $("google-models-count").className = gModels.length > 0 ? "pill pill-success" : "pill pill-muted";
+  $("google-models-status").textContent = googleModels?.fetchedAt
+    ? `Loaded ${gModels.length} model(s) from Google (${new Date(googleModels.fetchedAt).toLocaleString()}).`
+    : "Fetch available models from Google Gemini API to populate Add dropdowns.";
+
+  const errBox = $("google-models-error");
+  if (googleModels?.error) {
+    errBox.textContent = googleModels.error;
+    errBox.classList.remove("hidden");
+  } else {
+    errBox.classList.add("hidden");
+  }
+
+  $("known-models-datalist").innerHTML = getAvailableModelEntries()
+    .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
+    .join("");
+
   const compare = config.model_compare || { enabled: false, models: [] };
   $("compare-enabled").checked = Boolean(compare.enabled);
+  $("compare-add-picker").innerHTML = renderAddDropdownMarkup("compare", "compare", "+ Add Model to Comparison");
 
   const cmpEl = $("compare-models-list");
   cmpEl.innerHTML = (compare.models || []).length === 0
@@ -361,15 +1238,15 @@ function renderModels() {
           </div>
         `).join("")}
       </div>
-      <form class="inline-form compact task-add-form" data-cat="${escapeHtml(cat)}">
-        <input type="text" placeholder="Add series or model..." required />
-        <button type="submit" class="btn btn-xs btn-primary">Add</button>
-      </form>
+      <div class="inline-form compact">
+        ${renderAddDropdownMarkup("task", cat, "+ Add Series / Model")}
+      </div>
     </div>
   `).join("");
 
-  // Series Pools
-  $("series-pools-list").innerHTML = Object.entries(models || {}).map(([series, list]) => `
+  // Series Pools (legacy - may not exist after series removal)
+  const seriesListEl = $("series-pools-list");
+  if (seriesListEl) seriesListEl.innerHTML = Object.entries(models || {}).map(([series, list]) => `
     <div class="pool-box">
       <div class="pool-header">
         <strong>${escapeHtml(series)}</strong>
@@ -387,24 +1264,18 @@ function renderModels() {
           </div>
         `).join("")}
       </div>
-      <form class="inline-form compact series-add-form" data-series="${escapeHtml(series)}">
-        <input type="text" placeholder="Add model ID..." required />
-        <button type="submit" class="btn btn-xs btn-primary">Add</button>
-      </form>
+      <div class="inline-form compact">
+        ${renderAddDropdownMarkup("series", series, "+ Add Model")}
+      </div>
     </div>
   `).join("");
 
   bindModelActions();
+  bindAddDropdowns();
+  renderAvailableCatalog();
 }
 
 function bindModelActions() {
-  document.querySelectorAll(".task-add-form").forEach((form) => {
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const input = form.querySelector("input");
-      await postModelAction("/api/models/task", { action: "add_item", category: form.dataset.cat, item: input.value.trim() });
-    };
-  });
   document.querySelectorAll("[data-task-remove]").forEach((btn) => {
     btn.onclick = () => postModelAction("/api/models/task", { action: "remove_item", category: btn.dataset.taskRemove, item: btn.dataset.item });
   });
@@ -415,13 +1286,6 @@ function bindModelActions() {
     btn.onclick = () => postModelAction("/api/models/task", { action: "delete", category: btn.dataset.deleteCat });
   });
 
-  document.querySelectorAll(".series-add-form").forEach((form) => {
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const input = form.querySelector("input");
-      await postModelAction("/api/models/series", { action: "add_model", series: form.dataset.series, model: input.value.trim() });
-    };
-  });
   document.querySelectorAll("[data-series-remove]").forEach((btn) => {
     btn.onclick = () => postModelAction("/api/models/series", { action: "remove_model", series: btn.dataset.seriesRemove, model: btn.dataset.model });
   });
@@ -431,6 +1295,118 @@ function bindModelActions() {
   document.querySelectorAll("[data-delete-series]").forEach((btn) => {
     btn.onclick = () => postModelAction("/api/models/series", { action: "delete", series: btn.dataset.deleteSeries });
   });
+}
+
+function renderKeys() {
+  const keys = state.app?.keys || { hardcoded: [], donated: [] };
+
+  const hcEl = $("hardcoded-keys-list");
+  if ((keys.hardcoded || []).length === 0) {
+    hcEl.innerHTML = `<span class="muted small">No hardcoded keys configured.</span>`;
+  } else {
+    hcEl.innerHTML = keys.hardcoded.map((k, idx) => `
+      <div class="list-row">
+        <div>
+          <div>
+            <strong>${escapeHtml(k.label || `Key #${idx + 1}`)}</strong>
+            <span class="pill ${k.isEnv ? "pill-success" : "pill-muted"}">${k.isEnv ? ".env Primary" : "Hardcoded"}</span>
+          </div>
+          <div class="muted small"><code>${escapeHtml(k.maskedKey)}</code>${k.addedAt ? ` • Added ${escapeHtml(new Date(k.addedAt).toLocaleString())}` : ""}</div>
+        </div>
+        <button type="button" class="btn btn-xs btn-danger" data-remove-hardcoded="${escapeHtml(k.id)}">Remove</button>
+      </div>
+    `).join("");
+
+    hcEl.querySelectorAll("[data-remove-hardcoded]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api("/api/keys/hardcoded/remove", {
+            method: "POST",
+            body: JSON.stringify({ id: btn.dataset.removeHardcoded }),
+          });
+          showToast("Hardcoded key removed.", "success");
+          await loadState();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+  }
+
+  const dnEl = $("donated-keys-list");
+  if ((keys.donated || []).length === 0) {
+    dnEl.innerHTML = `<span class="muted small">No donated keys stored.</span>`;
+  } else {
+    dnEl.innerHTML = keys.donated.map((k) => `
+      <div class="list-row">
+        <div>
+          <div>
+            <strong>${escapeHtml(k.username || k.userId)}</strong>
+            <span class="pill pill-muted">ID: ${escapeHtml(k.userId)}</span>
+          </div>
+          <div class="muted small"><code>${escapeHtml(k.maskedKey)}</code>${k.addedAt ? ` • Added ${escapeHtml(new Date(k.addedAt).toLocaleString())}` : ""}</div>
+        </div>
+        <button type="button" class="btn btn-xs btn-danger" data-remove-donated="${escapeHtml(k.userId)}">Remove</button>
+      </div>
+    `).join("");
+
+    dnEl.querySelectorAll("[data-remove-donated]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api("/api/keys/donated/remove", {
+            method: "POST",
+            body: JSON.stringify({ userId: btn.dataset.removeDonated }),
+          });
+          showToast("Donated key removed.", "success");
+          await loadState();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+  }
+}
+
+async function fetchGoogleModelsFromServer({ silent = false } = {}) {
+  const btn = $("fetch-google-models-btn");
+  const toggleBtn = $("toggle-google-models-btn");
+  const content = $("google-models-content");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/models/google/fetch", { method: "POST", body: JSON.stringify({}) });
+    if (state.app) {
+      state.app.googleModels = res.googleModels;
+      renderModels();
+      renderRoutingGroups();
+    }
+    if (!silent) {
+      const count = res.googleModels?.models?.length || 0;
+      showToast("Fetched " + count + " model(s) from Google.", "success");
+    }
+    if (content) content.classList.remove("hidden");
+    if (toggleBtn) toggleBtn.textContent = "Collapse";
+  } catch (err) {
+    if (err.data?.googleModels && state.app) {
+      state.app.googleModels = err.data.googleModels;
+      renderModels();
+    }
+    if (!silent) showToast(err.message, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function toggleGoogleModelsPanel() {
+  const content = $("google-models-content");
+  const toggleBtn = $("toggle-google-models-btn");
+  if (!content || !toggleBtn) return;
+  if (content.classList.contains("hidden")) {
+    content.classList.remove("hidden");
+    toggleBtn.textContent = "Collapse";
+  } else {
+    content.classList.add("hidden");
+    toggleBtn.textContent = "Expand";
+  }
 }
 
 async function postModelAction(endpoint, payload) {
@@ -576,6 +1552,13 @@ function renderAll() {
   renderSections();
   renderThinking();
   renderModels();
+  renderRoutingGroups();
+  renderAutoGroup();
+  renderRoutingGroupsEditor();
+  renderGlobalRouting();
+  renderChannelRouting();
+  renderResetPanel();
+  renderKeys();
   renderLogging();
   renderSchedule();
   renderRawJson();
@@ -584,6 +1567,14 @@ function renderAll() {
 async function loadState() {
   state.app = await api("/api/state");
   renderAll();
+  if (
+    !state.autoFetchedGoogle &&
+    (state.app.googleModels?.models?.length || 0) === 0 &&
+    !state.app.googleModels?.error
+  ) {
+    state.autoFetchedGoogle = true;
+    fetchGoogleModelsFromServer({ silent: true });
+  }
 }
 
 function wireEvents() {
@@ -669,7 +1660,7 @@ function wireEvents() {
       $("confirm-modal").classList.add("hidden");
       state.app = res.state;
       renderAll();
-      showToast("Configuration saved to config.json.", "success");
+      showToast("Configuration saved.", "success");
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -715,15 +1706,12 @@ function wireEvents() {
   };
 
   // Models & Compare
+  document.addEventListener("click", () => closeAllAddDropdowns());
+  $("fetch-google-models-btn").onclick = () => fetchGoogleModelsFromServer({ silent: false });
+  if ($("toggle-google-models-btn")) {
+    $("toggle-google-models-btn").onclick = toggleGoogleModelsPanel;
+  }
   $("compare-enabled").onchange = () => updateCompare({ enabled: $("compare-enabled").checked });
-  $("compare-add-form").onsubmit = async (e) => {
-    e.preventDefault();
-    const val = $("compare-model-input").value.trim();
-    if (!val) return;
-    const current = state.app.config.model_compare?.models || [];
-    $("compare-model-input").value = "";
-    await updateCompare({ models: [...current, val] });
-  };
   $("create-category-form").onsubmit = async (e) => {
     e.preventDefault();
     const name = $("new-category-name").value.trim();
@@ -731,12 +1719,192 @@ function wireEvents() {
     $("new-category-name").value = "";
     await postModelAction("/api/models/task", { action: "create", category: name });
   };
-  $("create-series-form").onsubmit = async (e) => {
+  $("create-series-form") && ($("create-series-form").onsubmit = async (e) => {
     e.preventDefault();
     const name = $("new-series-name").value.trim();
     if (!name) return;
     $("new-series-name").value = "";
     await postModelAction("/api/models/series", { action: "create", series: name });
+  });
+
+  // Routing groups
+  if ($("new-routing-group-btn")) {
+    $("new-routing-group-btn").onclick = () => {
+      state.routingEditor = cloneGroupForEditor(null, null, true);
+      renderRoutingGroupsEditor();
+      $("routing-editor-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+  }
+  if ($("routing-probe-btn")) {
+    $("routing-probe-btn").onclick = async () => {
+      try {
+        const res = await api("/api/routing/probe", { method: "POST", body: JSON.stringify({}) });
+        if (state.app) { state.app.routingRateLimits = res.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
+        showToast(res.probed ? "Rate-limit check complete." : (res.reason || "Probe unavailable."), res.probed ? "success" : "info");
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  }
+
+  // Global routing
+  if ($("global-routing-mode")) {
+    $("global-routing-mode").onchange = updateGlobalRoutingVisibility;
+  }
+  if ($("global-routing-form")) {
+    $("global-routing-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const mode = $("global-routing-mode").value;
+      const target = mode === "group"
+        ? $("global-routing-group").value
+        : (mode === "model" ? $("global-routing-model").value.trim() : null);
+      const effVal = $("global-routing-effort").value;
+      try {
+        await api("/api/routing/global", {
+          method: "POST",
+          body: JSON.stringify({ mode, target, thinking_effort: effVal === "" ? null : effVal }),
+        });
+        showToast("Global routing saved.", "success");
+        await loadState();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  }
+  if ($("global-routing-reset-btn")) {
+    $("global-routing-reset-btn").onclick = async () => {
+      try {
+        await api("/api/routing/global", { method: "POST", body: JSON.stringify({ action: "reset" }) });
+        showToast("Global routing reset to Auto.", "success");
+        await loadState();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  }
+
+  // Per-channel routing overrides
+  if ($("channel-routing-form")) {
+    $("channel-routing-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const channelId = $("channel-routing-id").value.trim();
+      const mode = $("channel-routing-mode").value;
+      const targetRaw = $("channel-routing-target").value.trim();
+      const target = (mode === "auto" || mode === "default") ? null : (targetRaw || null);
+      const effVal = $("channel-routing-effort").value;
+      if (!channelId) { showToast("Channel ID is required.", "error"); return; }
+      try {
+        await api("/api/routing/channel", {
+          method: "POST",
+          body: JSON.stringify({ channelId, mode, target, thinking_effort: effVal === "" ? null : effVal }),
+        });
+        showToast("Channel routing saved.", "success");
+        await loadState();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  }
+
+  // Sidebar collapse/expand
+  if ($("sidebar-toggle")) {
+    $("sidebar-toggle").onclick = () => {
+      $("sidebar")?.classList.toggle("collapsed");
+    };
+  }
+
+  // Danger Zone reset panel
+  if ($("danger-reset-btn")) {
+    $("danger-reset-btn").onclick = async () => {
+      const scopes = [...document.querySelectorAll("[data-reset-scope]")]
+        .filter((cb) => cb.checked)
+        .map((cb) => cb.dataset.resetScope);
+      if (scopes.length === 0) { showToast("Select at least one setting group to reset.", "error"); return; }
+      const labels = scopes.map((s) => RESET_SCOPE_INFO[s]?.label || s).join(", ");
+      if (!window.confirm(`Reset these settings to defaults?\n${labels}\n\nThis cannot be undone.`)) return;
+      try {
+        await api("/api/settings/reset", { method: "POST", body: JSON.stringify({ scopes }) });
+        showToast("Selected settings reset to defaults.", "success");
+        await loadState();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  }
+
+  // Model availability testing
+  if ($("model-test-btn")) {
+    $("model-test-btn").onclick = async () => {
+      const btn = $("model-test-btn");
+      const modelInput = $("model-test-input");
+      const model = modelInput?.value?.trim();
+      if (!model) { showToast("Enter a model ID to test.", "error"); return; }
+      btn.disabled = true;
+      btn.textContent = "Testing...";
+      try {
+        const res = await api("/api/models/test", { method: "POST", body: JSON.stringify({ model }) });
+        if (res.ok) {
+          showToast(`${model}: OK`, "success");
+        } else {
+          const type = res.rateLimitType ? ` (${res.rateLimitType})` : "";
+          showToast(`${model}: ${res.error}${type}`, "error");
+        }
+        if (state.app) { state.app.routingRateLimits = res.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
+      } catch (err) { showToast(err.message, "error"); }
+      finally { btn.disabled = false; btn.textContent = "Test Model"; }
+    };
+  }
+
+  // Test multiple models
+  if ($("model-test-all-btn")) {
+    $("model-test-all-btn").onclick = async () => {
+      const btn = $("model-test-all-btn");
+      const textarea = $("model-test-all-input");
+      const models = (textarea?.value || "").split(/\\s+/).filter(Boolean);
+      if (models.length === 0) { showToast("Enter model IDs (space/comma/newline separated).", "error"); return; }
+      btn.disabled = true;
+      btn.textContent = `Testing ${models.length} models...`;
+      try {
+        const res = await api("/api/models/test-all", { method: "POST", body: JSON.stringify({ models }) });
+        const ok = res.results?.filter(r => r.ok).length || 0;
+        const limited = res.results?.filter(r => r.rateLimited).length || 0;
+        const failed = res.results?.filter(r => !r.ok && !r.rateLimited).length || 0;
+        showToast(`Done: ${ok} OK, ${limited} rate-limited, ${failed} failed`, "info");
+        if (state.app) { state.app.routingRateLimits = res.rateLimits || state.app.routingRateLimits; renderRoutingGroups(); }
+      } catch (err) { showToast(err.message, "error"); }
+      finally { btn.disabled = false; btn.textContent = "Test All Models"; }
+    };
+  }
+
+  // API Keys
+  $("hardcoded-key-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const key = $("hardcoded-key-value").value.trim();
+    const label = $("hardcoded-key-label").value.trim();
+    if (!key) return;
+    try {
+      await api("/api/keys/hardcoded", {
+        method: "POST",
+        body: JSON.stringify({ key, label }),
+      });
+      $("hardcoded-key-value").value = "";
+      $("hardcoded-key-label").value = "";
+      showToast("Hardcoded key added.", "success");
+      await loadState();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  $("donated-key-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const key = $("donated-key-value").value.trim();
+    const username = $("donated-key-username").value.trim();
+    const userId = $("donated-key-userid").value.trim();
+    if (!key) return;
+    try {
+      await api("/api/keys/donated", {
+        method: "POST",
+        body: JSON.stringify({ key, username, userId }),
+      });
+      $("donated-key-value").value = "";
+      $("donated-key-username").value = "";
+      $("donated-key-userid").value = "";
+      showToast("Donated key saved.", "success");
+      await loadState();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   };
 
   // Logging
@@ -828,7 +1996,7 @@ function wireEvents() {
   $("raw-reload-btn").onclick = renderRawJson;
   $("raw-review-btn").onclick = () => {
     $("raw-errors").classList.add("hidden");
-    previewAndConfirmSection("raw_json", { raw_json: $("raw-json-editor").value }, $("raw-errors"), "Raw config.json");
+    previewAndConfirmSection("raw_json", { raw_json: $("raw-json-editor").value }, $("raw-errors"), "Raw Configuration");
   };
 }
 

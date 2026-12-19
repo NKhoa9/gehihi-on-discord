@@ -1,6 +1,5 @@
 .env
 node_modules/
-bot.log
-bot.log.old
-memories.json
-lib/
+logs/
+settings/scheduled_tasks.json
+artifacts/

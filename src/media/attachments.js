@@ -2,8 +2,8 @@ import fs from "fs";
 import path from "path";
 import { logger } from "../utils/logger.js";
 
-const LIB_CACHE = path.resolve("lib/cache");
-if (!fs.existsSync(LIB_CACHE)) fs.mkdirSync(LIB_CACHE, { recursive: true });
+const ART_CACHE = path.resolve("artifacts/cache");
+if (!fs.existsSync(ART_CACHE)) fs.mkdirSync(ART_CACHE, { recursive: true });
 
 /**
  * Checks if a buffer contains valid UTF-8 text without binary null bytes.
@@ -128,7 +128,7 @@ export async function cacheAttachments(attachments) {
 
       const ext = path.extname(att.name) || (resolved.isText ? ".txt" : ".bin");
       const safeFilename = `cache_${Date.now()}_${Math.random().toString(36).substring(2, 8)}${ext}`;
-      const filepath = path.join(LIB_CACHE, safeFilename);
+      const filepath = path.join(ART_CACHE, safeFilename);
 
       fs.writeFileSync(filepath, buffer);
       logger.log(`[Attachment] Cached "${att.name}" as ${resolved.mimeType} (${(buffer.length / 1024).toFixed(1)}KB)`);

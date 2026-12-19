@@ -42,7 +42,39 @@ import {
   addModelToTask,
   removeModelFromTask,
   moveModelInTask,
+  fetchGoogleModels,
+  getCachedGoogleModels,
+  getAvailableModels,
+  getAvailableRoutingGroups,
+  toggleAvailableModel,
+  toggleAvailableRoutingGroup,
 } from "../ai/models.js";
+import {
+  addHardcodedKey,
+  removeHardcodedKey,
+  addKey,
+  removeKey,
+  getMaskedKeysSummary,
+} from "../core/keys.js";
+import {
+  getRoutingGroups,
+  createOrUpdateRoutingGroup,
+  renameRoutingGroup,
+  deleteRoutingGroup,
+  addRuleToRoutingGroup,
+  removeRuleFromRoutingGroup,
+  getChannelSetting,
+  setChannelSetting,
+  resetChannelSetting,
+  getGlobalRouting,
+  setGlobalRouting,
+  resetGlobalRouting,
+  resolveRoutingGroupModels,
+  getClassifierPrompt,
+  setClassifierPrompt,
+} from "../core/routing.js";
+import { resetSettings, RESET_SCOPE_KEYS } from "../core/reset_settings.js";
+import { getRateLimitSnapshot, probeModelsAvailability, testModelAvailability, categorizeRateLimit } from "../ai/rate_limits.js";
 import {
   initWebAuth,
   getAuthenticatedUser,
@@ -133,7 +165,7 @@ function getDiscordContext(client) {
 
 function tailLogLines({ lines = 100, level = "all", category = "all" } = {}) {
   const logCfg = loadLoggingConfig();
-  const logFile = logCfg.log_file || "bot.log";
+  const logFile = logCfg.log_file || "data/bot.log";
   if (!fs.existsSync(logFile)) {
     return { logFile, totalMatched: 0, lines: [] };
   }
@@ -168,9 +200,23 @@ function tailLogLines({ lines = 100, level = "all", category = "all" } = {}) {
   };
 }
 
+function collectAllGroupModels(groups = getRoutingGroups()) {
+  const ids = [];
+  for (const group of Object.values(groups)) {
+    for (const rule of group?.rules || []) {
+      for (const m of rule.models || []) {
+        const trimmed = String(m || "").trim();
+        if (trimmed && !ids.includes(trimmed)) ids.push(trimmed);
+      }
+    }
+  }
+  return ids;
+}
+
 function buildStatePayload(client, port, getAIPaused) {
   const cfg = loadConfig();
   const discord = getDiscordContext(client);
+  const groups = getRoutingGroups();
   return {
     bot: {
       ...discord,
@@ -180,6 +226,16 @@ function buildStatePayload(client, port, getAIPaused) {
     config: cfg,
     sections: getWebSectionsSchema(cfg),
     models: loadModelRegistry(),
+    availableModels: getAvailableModels(),
+    availableRoutingGroups: getAvailableRoutingGroups(),
+    googleModels: getCachedGoogleModels(),
+    keys: getMaskedKeysSummary(),
+    routingGroups: groups,
+    globalRouting: getGlobalRouting(cfg),
+    channelSettings: cfg.channel_settings || {},
+    resetScopes: RESET_SCOPE_KEYS,
+    routingRateLimits: getRateLimitSnapshot(collectAllGroupModels(groups)),
+    classifierPrompt: getClassifierPrompt(),
     logging: {
       master: isLoggingMasterEnabled(),
       config: loadLoggingConfig(),
@@ -225,12 +281,24 @@ function resolvePort() {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 3000;
 }
 
-export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTaskStart } = {}) {
-  if (process.env.WEB_ENABLED === "false") {
-    logger.log("[WebUI] Disabled via WEB_ENABLED=false");
-    return null;
+export function getWebDashboardUrl() {
+  const explicit = (process.env.WEB_URL || process.env.WEB_PUBLIC_URL || "").trim();
+  if (explicit) return explicit.replace(/\/+$/, "");
+
+  const oauthRedirect = (process.env.WEB_OAUTH_REDIRECT_URI || "").trim();
+  if (oauthRedirect) {
+    try {
+      return new URL(oauthRedirect).origin;
+    } catch {}
   }
 
+  const port = resolvePort();
+  const rawHost = (process.env.WEB_HOST || "").trim();
+  const host = (!rawHost || rawHost === "0.0.0.0" || rawHost === "::") ? "localhost" : rawHost;
+  return `http://${host}:${port}`;
+}
+
+export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTaskStart } = {}) {
   initWebAuth();
   const port = resolvePort();
   const host = process.env.WEB_HOST || "0.0.0.0";
@@ -458,6 +526,236 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
           cfg.model_compare = current;
           saveConfig(cfg);
           return sendJson(res, 200, { model_compare: cfg.model_compare });
+        }
+
+        if ((req.method === "GET" || req.method === "POST") && pathname === "/api/models/google/fetch") {
+          const force = req.method === "POST" || url.searchParams.get("refresh") === "1";
+          const result = await fetchGoogleModels({ force });
+          if (result.error && result.models.length === 0) {
+            return sendJson(res, 400, { error: result.error, googleModels: result });
+          }
+          return sendJson(res, 200, { googleModels: result });
+        }
+
+        if (req.method === "GET" && pathname === "/api/keys") {
+          return sendJson(res, 200, { keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "POST" && pathname === "/api/keys/hardcoded") {
+          const body = await readJsonBody(req);
+          const result = addHardcodedKey(body.key, body.label);
+          if (!result.success) {
+            return sendJson(res, 400, { error: result.error });
+          }
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if ((req.method === "DELETE" || req.method === "POST") && pathname === "/api/keys/hardcoded/remove") {
+          const body = await readJsonBody(req);
+          const id = body.id || url.searchParams.get("id");
+          const result = removeHardcodedKey(id);
+          if (!result.success) {
+            return sendJson(res, 400, { error: result.error });
+          }
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "DELETE" && pathname === "/api/keys/hardcoded") {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const id = body.id || url.searchParams.get("id");
+          const result = removeHardcodedKey(id);
+          if (!result.success) {
+            return sendJson(res, 400, { error: result.error });
+          }
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "POST" && pathname === "/api/keys/donated") {
+          const body = await readJsonBody(req);
+          const key = String(body.key || "").trim();
+          if (!key) {
+            return sendJson(res, 400, { error: "API key cannot be empty." });
+          }
+          const result = addKey(body.userId, body.username, key);
+          return sendJson(res, 200, { ...result, keys: getMaskedKeysSummary() });
+        }
+
+        if ((req.method === "DELETE" || req.method === "POST") && pathname === "/api/keys/donated/remove") {
+          const body = await readJsonBody(req);
+          const userId = String(body.userId || url.searchParams.get("userId") || "").trim();
+          if (!userId) return sendJson(res, 400, { error: "userId is required." });
+          const removed = removeKey(userId);
+          if (!removed) return sendJson(res, 404, { error: "Donated key not found." });
+          return sendJson(res, 200, { removed: true, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "DELETE" && pathname === "/api/keys/donated") {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const userId = String(body.userId || url.searchParams.get("userId") || "").trim();
+          if (!userId) return sendJson(res, 400, { error: "userId is required." });
+          const removed = removeKey(userId);
+          if (!removed) return sendJson(res, 404, { error: "Donated key not found." });
+          return sendJson(res, 200, { removed: true, keys: getMaskedKeysSummary() });
+        }
+
+        if (req.method === "POST" && pathname === "/api/models/available/toggle") {
+          const body = await readJsonBody(req);
+          const kind = String(body.kind || "model");
+          let result;
+          if (kind === "routing_group") {
+            result = toggleAvailableRoutingGroup(body.id);
+          } else {
+            result = toggleAvailableModel(body.id);
+          }
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, {
+            ...result,
+            availableModels: getAvailableModels(),
+            availableRoutingGroups: getAvailableRoutingGroups(),
+          });
+        }
+
+        if (req.method === "GET" && pathname === "/api/routing") {
+          const cfg = loadConfig();
+          const groups = getRoutingGroups();
+          return sendJson(res, 200, {
+            routingGroups: groups,
+            globalRouting: getGlobalRouting(cfg),
+            channelSettings: cfg.channel_settings || {},
+            rateLimits: getRateLimitSnapshot(collectAllGroupModels(groups)),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/routing/group") {
+          const body = await readJsonBody(req);
+          const action = String(body.action || "upsert");
+          let result;
+          if (action === "upsert" || action === "create" || action === "update") {
+            const originalName = body.originalName ? String(body.originalName).trim() : null;
+            if (originalName && originalName.toLowerCase() !== String(body.name || "").trim().toLowerCase()) {
+              const renamed = renameRoutingGroup(originalName, body.name);
+              if (!renamed.success) return sendJson(res, 400, { error: renamed.error });
+            }
+            result = createOrUpdateRoutingGroup(body.name, {
+              description: body.description,
+              classifierModels: body.classifierModels,
+              prompt: body.prompt,
+              rules: body.rules,
+            });
+          } else if (action === "delete") {
+            result = deleteRoutingGroup(body.name);
+          } else if (action === "add_rule") {
+            result = addRuleToRoutingGroup(body.name, body.rule || {});
+          } else if (action === "remove_rule") {
+            result = removeRuleFromRoutingGroup(body.name, body.ruleName);
+          } else {
+            return sendJson(res, 400, { error: "Unknown routing action." });
+          }
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, { ...result, routingGroups: getRoutingGroups() });
+        }
+
+        if (req.method === "POST" && pathname === "/api/routing/global") {
+          const body = await readJsonBody(req);
+          const result = body.action === "reset"
+            ? resetGlobalRouting()
+            : setGlobalRouting({
+                mode: body.mode,
+                target: body.target,
+                thinking_effort: body.thinking_effort,
+              });
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, { ...result, globalRouting: getGlobalRouting() });
+        }
+
+        if (req.method === "POST" && pathname === "/api/routing/channel") {
+          const body = await readJsonBody(req);
+          const channelId = String(body.channelId || "").trim();
+          if (!channelId) return sendJson(res, 400, { error: "Channel ID is required." });
+          if (body.action === "reset") {
+            const result = resetChannelSetting(channelId);
+            return sendJson(res, 200, { ...result, channelSettings: loadConfig().channel_settings || {} });
+          }
+          const result = setChannelSetting(channelId, {
+            mode: body.mode,
+            target: body.target,
+            thinking_effort: body.thinking_effort,
+          });
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, { ...result, channelSettings: loadConfig().channel_settings || {} });
+        }
+
+        if (req.method === "POST" && pathname === "/api/routing/probe") {
+          const body = await readJsonBody(req);
+          const cfg = loadConfig();
+          const groups = getRoutingGroups();
+          let models = [];
+          if (body.group) {
+            const group = groups[body.group];
+            if (group) {
+              for (const rule of group.rules || []) {
+                for (const m of rule.models || []) {
+                  if (m && !models.includes(m)) models.push(m);
+                }
+              }
+            }
+          } else {
+            models = collectAllGroupModels(groups);
+          }
+          models = [...new Set(models)].filter(Boolean);
+          const result = await probeModelsAvailability(models, { maxModels: Number(body.maxModels) || 8 });
+          return sendJson(res, 200, {
+            ...result,
+            rateLimits: getRateLimitSnapshot(models),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/models/test") {
+          const body = await readJsonBody(req);
+          const model = String(body.model || "").trim();
+          if (!model) return sendJson(res, 400, { error: "Model ID is required." });
+          const result = await testModelAvailability(model);
+          if (result.rateLimited) {
+            result.rateLimitType = categorizeRateLimit({ message: result.error });
+          }
+          return sendJson(res, 200, {
+            ...result,
+            rateLimits: getRateLimitSnapshot([model]),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/models/test-all") {
+          const body = await readJsonBody(req);
+          const models = Array.isArray(body.models) ? body.models.filter(Boolean) : [];
+          if (models.length === 0) return sendJson(res, 400, { error: "At least one model ID is required." });
+          const results = [];
+          for (const model of models) {
+            const result = await testModelAvailability(model);
+            if (result.rateLimited) {
+              result.rateLimitType = categorizeRateLimit({ message: result.error });
+            }
+            results.push(result);
+          }
+          return sendJson(res, 200, {
+            results,
+            rateLimits: getRateLimitSnapshot(models),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/settings/reset") {
+          const body = await readJsonBody(req);
+          const result = resetSettings(body.scopes);
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, result);
+        }
+
+        if ((req.method === "GET" || req.method === "POST") && pathname === "/api/routing/classifier_prompt") {
+          if (req.method === "GET") {
+            return sendJson(res, 200, { prompt: getClassifierPrompt() });
+          }
+          const body = await readJsonBody(req);
+          const result = setClassifierPrompt(body.prompt);
+          return sendJson(res, 200, result);
         }
 
         if (req.method === "PUT" && pathname === "/api/logging") {

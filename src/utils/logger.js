@@ -23,7 +23,7 @@ export const LOG_CATEGORIES = [
 export const DEFAULT_LOGGING_CONFIG = {
   console: true,
   file: true,
-  log_file: "bot.log",
+  log_file: "logs/bot.log",
   max_file_size_mb: 10,
   raw_max_chars: 0,
   levels: {
@@ -233,6 +233,8 @@ function writeEntry(level, categoryOverride, args) {
 
   if (logCfg.file) {
     try {
+      const logDir = path.dirname(logCfg.log_file);
+      if (logDir && logDir !== ".") fs.mkdirSync(logDir, { recursive: true });
       rotateLogFileIfNeeded(logCfg.log_file, logCfg.max_file_size_mb);
       fs.appendFileSync(logCfg.log_file, formatted + "\n");
     } catch {}
@@ -284,6 +286,8 @@ export const logger = {
    */
   clearLogFile: () => {
     const logCfg = loadLoggingConfig();
+    const logDir = path.dirname(logCfg.log_file);
+    if (logDir && logDir !== ".") fs.mkdirSync(logDir, { recursive: true });
     fs.writeFileSync(logCfg.log_file, "", "utf-8");
     return logCfg.log_file;
   },
