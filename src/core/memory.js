@@ -518,3 +518,147 @@ export function buildMemoryBlock(guildId = null, channelId = null) {
 
   return blocks.join("");
 }
+
+// ── Admin Web Management Helpers ────────────────────────────────────────────
+
+export function getAllPermanentMemories() {
+  const all = loadMemories();
+  const universal = Array.isArray(all[UNIVERSAL_KEY])
+    ? all[UNIVERSAL_KEY]
+    : (Array.isArray(all["universal"]) ? all["universal"] : []);
+  const servers = {};
+  for (const [key, value] of Object.entries(all)) {
+    if (key === UNIVERSAL_KEY || key === "universal") continue;
+    if (Array.isArray(value) && value.length > 0) {
+      servers[key] = value;
+    }
+  }
+  return { universal, servers };
+}
+
+export function addPermanentMemory(scope, text, guildId = null) {
+  const cleanText = String(text || "").trim();
+  if (!cleanText) return { success: false, error: "Memory text cannot be empty." };
+
+  const normScope = String(scope || "universal").toLowerCase() === "server" ? "server" : "universal";
+  if (normScope === "server" && !String(guildId || "").trim()) {
+    return { success: false, error: "Guild ID is required for server memories." };
+  }
+
+  const newId = Math.random().toString(36).substring(2, 8);
+  const entry = {
+    id: newId,
+    text: cleanText,
+    type: normScope,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (normScope === "universal") {
+    const list = [...getUniversalMemories(), entry];
+    setUniversalMemories(list);
+    logger.log(`[WebUI][PermanentMemory] ADD [UNIVERSAL]: [${newId}] "${cleanText}"`);
+  } else {
+    const gid = String(guildId).trim();
+    const list = [...getGuildMemories(gid), entry];
+    setGuildMemories(gid, list);
+    logger.log(`[WebUI][PermanentMemory] ADD [SERVER] (${gid}): [${newId}] "${cleanText}"`);
+  }
+
+  return { success: true, entry };
+}
+
+export function updatePermanentMemory(scope, id, text, guildId = null) {
+  const cleanId = String(id || "").trim();
+  const cleanText = String(text || "").trim();
+  if (!cleanId) return { success: false, error: "Memory ID is required." };
+  if (!cleanText) return { success: false, error: "Memory text cannot be empty." };
+
+  const normScope = String(scope || "universal").toLowerCase() === "server" ? "server" : "universal";
+  const all = loadMemories();
+  const key = normScope === "universal" ? UNIVERSAL_KEY : String(guildId || "").trim();
+  if (!key) return { success: false, error: "Guild ID is required for server memories." };
+
+  const list = Array.isArray(all[key])
+    ? all[key]
+    : (normScope === "universal" && Array.isArray(all["universal"]) ? all["universal"] : []);
+  const idx = list.findIndex(m => m.id === cleanId);
+  if (idx === -1) return { success: false, error: `Memory "${cleanId}" not found.` };
+
+  list[idx] = { ...list[idx], text: cleanText, updatedAt: new Date().toISOString() };
+  all[key] = list;
+  saveMemories(all);
+  logger.log(`[WebUI][PermanentMemory] EDIT [${normScope.toUpperCase()}] [${cleanId}]`);
+  return { success: true, entry: list[idx] };
+}
+
+export function deletePermanentMemory(scope, id, guildId = null) {
+  const cleanId = String(id || "").trim();
+  if (!cleanId) return { success: false, error: "Memory ID is required." };
+
+  const normScope = String(scope || "universal").toLowerCase() === "server" ? "server" : "universal";
+  const all = loadMemories();
+  const key = normScope === "universal" ? UNIVERSAL_KEY : String(guildId || "").trim();
+  if (!key) return { success: false, error: "Guild ID is required for server memories." };
+
+  const list = Array.isArray(all[key])
+    ? all[key]
+    : (normScope === "universal" && Array.isArray(all["universal"]) ? all["universal"] : []);
+  const idx = list.findIndex(m => m.id === cleanId);
+  if (idx === -1) return { success: false, error: `Memory "${cleanId}" not found.` };
+
+  const [removed] = list.splice(idx, 1);
+  if (normScope === "server" && list.length === 0) {
+    delete all[key];
+  } else {
+    all[key] = list;
+  }
+  saveMemories(all);
+  logger.log(`[WebUI][PermanentMemory] DELETE [${normScope.toUpperCase()}] [${cleanId}]`);
+  return { success: true, removed };
+}
+
+export function clearPermanentMemories(scope = "universal", guildId = null) {
+  const normScope = String(scope || "universal").toLowerCase();
+  if (normScope === "universal") {
+    setUniversalMemories([]);
+    logger.log("[WebUI][PermanentMemory] Cleared all universal memories");
+    return { success: true };
+  }
+  if (normScope === "server") {
+    const gid = String(guildId || "").trim();
+    if (!gid) return { success: false, error: "Guild ID is required." };
+    const all = loadMemories();
+    delete all[gid];
+    saveMemories(all);
+    logger.log(`[WebUI][PermanentMemory] Cleared server memories for ${gid}`);
+    return { success: true };
+  }
+  if (normScope === "all") {
+    saveMemories({ [UNIVERSAL_KEY]: [] });
+    clearAllTempMemories();
+    logger.log("[WebUI][PermanentMemory] Cleared all permanent & temporary memories");
+    return { success: true };
+  }
+  return { success: false, error: `Unknown scope: ${scope}` };
+}
+
+export function getAllTempMemories() {
+  const cfg = loadConfig();
+  const ttlMs = getTempMemoryTtlMs(cfg);
+  const results = [];
+  for (const [chId, rawEntry] of tempMemories.entries()) {
+    const entry = pruneIfExpired(chId, rawEntry, ttlMs);
+    if (!entry || !entry.summary) continue;
+    results.push({
+      channelId: entry.channelId,
+      channelName: entry.channelName || entry.channelId,
+      guildId: entry.guildId || null,
+      isPrivate: Boolean(entry.isPrivate),
+      summary: entry.summary,
+      updatedAt: entry.updatedAt,
+      ageLabel: formatAge(entry.updatedAt),
+    });
+  }
+  results.sort((a, b) => b.updatedAt - a.updatedAt);
+  return results;
+}
