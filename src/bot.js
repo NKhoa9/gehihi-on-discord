@@ -37,7 +37,7 @@ import {
   cleanMessageContent
 } from "./core/history.js";
 import { cacheAttachments } from "./media/attachments.js";
-import { getSavedImagesList, getSavedImage, downloadImageToLib, searchGoogleImage } from "./media/images.js";
+import { getSavedImagesList, getSavedImage, downloadImageToLib, saveChatImageToLib, searchGoogleImage } from "./media/images.js";
 import { generateImage, generateVideo, generateReply, generateComparisonReply, generatePromptReply, resolveShowThinkingMode, maybeUpdateTempMemory } from "./ai/router.js";
 import { setLatestFeedback, updateFeedbackScoreFromMessage, clearFeedback } from "./core/feedback.js";
 import { addKey, removeKey, getHardcodedApiKeys } from "./core/keys.js";
@@ -672,6 +672,7 @@ async function processAndSendAIResponse({
   const modelThoughts = typeof replyResult === "object" ? (replyResult.thoughts || "").trim() : "";
   const modelUsed = typeof replyResult === "object" ? replyResult.model : null;
   const thinkingEffort = typeof replyResult === "object" ? replyResult.thinkingEffort : null;
+  const imageRefs = typeof replyResult === "object" && Array.isArray(replyResult.imageRefs) ? replyResult.imageRefs : [];
 
   if (typeof replyResult === "object" && replyResult.failed) {
     thinkingStatusActive = false;
@@ -724,38 +725,80 @@ async function processAndSendAIResponse({
   }
 
   const attachments = [];
+  const attachedPaths = new Set();
+  const savedAliases = new Map();
 
-  // [IMGGEN]
-  const genImgMatch = finalReply.match(/\[IMGGEN:\s*(.+?)\]/i);
-  if (genImgMatch) {
+  // Safety net: strip any leftover [VIEW_IMG: ...] tags
+  finalReply = finalReply.replace(/\[VIEW_IMG:\s*[^\]]+\]/gi, "").trim();
+
+  function pushUniqueAttachment(filepath, filename = null) {
+    if (!filepath) return false;
+    const resolvedPath = path.resolve(filepath);
+    if (attachedPaths.has(resolvedPath)) return false;
+    attachedPaths.add(resolvedPath);
+    attachments.push(new AttachmentBuilder(resolvedPath, { name: filename || path.basename(resolvedPath) }));
+    return true;
+  }
+
+  function resolveChatImageRef(source) {
+    const q = String(source || "").trim().toLowerCase();
+    if (!q || imageRefs.length === 0) return null;
+    if (q === "latest" || q === "last" || q === "recent") {
+      return imageRefs[imageRefs.length - 1];
+    }
+    const byId = imageRefs.find(r => r.id.toLowerCase() === q);
+    if (byId) return byId;
+    // Search newest-first so duplicate names (e.g. Discord's "image.png") resolve to the latest one
+    for (let i = imageRefs.length - 1; i >= 0; i--) {
+      if (imageRefs[i].filename.toLowerCase() === q) return imageRefs[i];
+    }
+    for (let i = imageRefs.length - 1; i >= 0; i--) {
+      const base = path.parse(imageRefs[i].filename).name.toLowerCase();
+      if (base === q) return imageRefs[i];
+    }
+    for (let i = imageRefs.length - 1; i >= 0; i--) {
+      if (imageRefs[i].filename.toLowerCase().startsWith(q)) return imageRefs[i];
+    }
+    return null;
+  }
+
+  // [IMGGEN] (cap at 4 per reply to guard quota)
+  const genImgRegex = /\[IMGGEN:\s*(.+?)\]/gi;
+  let genImgMatch;
+  let genImgCount = 0;
+  while ((genImgMatch = genImgRegex.exec(finalReply)) !== null && genImgCount < 4) {
+    genImgCount++;
     const imgPrompt = genImgMatch[1].trim();
-    finalReply = finalReply.replace(/\[IMGGEN:\s*.+?\]/gi, "").trim();
     try {
       if (onTyping) await onTyping().catch(() => {});
       const result = await generateImage(imgPrompt);
-      if (result) attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
+      if (result) pushUniqueAttachment(result.filepath, result.filename);
       else finalReply += "\n\n⚠️ *Image generation failed.*";
     } catch (err) {
       logger.error("[IMGGEN] Error:", err.message);
       finalReply += "\n\n⚠️ *Image generation error.*";
     }
   }
+  finalReply = finalReply.replace(/\[IMGGEN:\s*.+?\]/gi, "").trim();
 
-  // [VIDGEN]
-  const genVidMatch = finalReply.match(/\[VIDGEN:\s*(.+?)\]/i);
-  if (genVidMatch) {
+  // [VIDGEN] (cap at 2 per reply to guard quota)
+  const genVidRegex = /\[VIDGEN:\s*(.+?)\]/gi;
+  let genVidMatch;
+  let genVidCount = 0;
+  while ((genVidMatch = genVidRegex.exec(finalReply)) !== null && genVidCount < 2) {
+    genVidCount++;
     const vidPrompt = genVidMatch[1].trim();
-    finalReply = finalReply.replace(/\[VIDGEN:\s*.+?\]/gi, "").trim();
     try {
       if (onTyping) await onTyping().catch(() => {});
       const result = await generateVideo(vidPrompt);
-      if (result) attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
+      if (result) pushUniqueAttachment(result.filepath, result.filename);
       else finalReply += "\n\n⚠️ *Video generation failed.*";
     } catch (err) {
       logger.error("[VIDGEN] Error:", err.message);
       finalReply += "\n\n⚠️ *Video generation error.*";
     }
   }
+  finalReply = finalReply.replace(/\[VIDGEN:\s*.+?\]/gi, "").trim();
 
   // [SEARCH_IMG]
   const searchImgRegex = /\[SEARCH_IMG:\s*([^\]]+)\]/gi;
@@ -768,7 +811,7 @@ async function processAndSendAIResponse({
       if (url) {
         const customName = query.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "").substring(0, 50);
         const result = await downloadImageToLib(url, customName);
-        attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
+        pushUniqueAttachment(result.filepath, result.filename);
       } else {
         searchImgWarnings.push(`⚠️ *Found no images for "${query}"*`);
       }
@@ -779,30 +822,63 @@ async function processAndSendAIResponse({
   finalReply = finalReply.replace(/\[SEARCH_IMG:\s*[^\]]+\]/gi, "").trim();
   if (searchImgWarnings.length > 0) finalReply += "\n" + searchImgWarnings.join("\n");
 
-  // [SAVE_IMG]
-  const saveImgRegex = /\[SAVE_IMG:\s*(https?:\/\/[^\s\|]+)\s*\|\s*([^\]]+)\]/gi;
+  // [SAVE_IMG: ref_or_url | custom_name]
+  const saveImgRegex = /\[SAVE_IMG:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]/gi;
   let saveMatch;
   const saveImgWarnings = [];
   while ((saveMatch = saveImgRegex.exec(finalReply)) !== null) {
-    const url = saveMatch[1].trim();
+    const source = saveMatch[1].trim();
     const customName = saveMatch[2].trim();
     try {
-      await downloadImageToLib(url, customName);
+      if (/^https?:\/\//i.test(source)) {
+        const result = await downloadImageToLib(source, customName);
+        savedAliases.set(customName.toLowerCase(), result.filepath);
+        savedAliases.set(path.parse(result.filename).name.toLowerCase(), result.filepath);
+      } else {
+        const chatRef = resolveChatImageRef(source);
+        if (!chatRef) {
+          saveImgWarnings.push(`⚠️ *Couldn't find chat image "${source}" to save as "${customName}".*`);
+          continue;
+        }
+        const result = saveChatImageToLib(chatRef.filepath, customName, {
+          mimeType: chatRef.mimeType,
+          originalFilename: chatRef.filename,
+        });
+        savedAliases.set(customName.toLowerCase(), result.filepath);
+        savedAliases.set(path.parse(result.filename).name.toLowerCase(), result.filepath);
+      }
     } catch (err) {
       saveImgWarnings.push(`⚠️ *Failed to save image "${customName}": ${err.message}*`);
     }
   }
-  finalReply = finalReply.replace(/\[SAVE_IMG:\s*https?:\/\/[^\s\|]+\s*\|\s*[^\]]+\]/gi, "").trim();
+  finalReply = finalReply.replace(/\[SAVE_IMG:\s*[^|\]]+?\s*\|\s*[^\]]+?\s*\]/gi, "").trim();
   if (saveImgWarnings.length > 0) finalReply += "\n" + saveImgWarnings.join("\n");
 
-  // [SEND_IMG]
-  const sendImgMatch = finalReply.match(/\[SEND_IMG:\s*([^\]]+)\]/i);
-  if (sendImgMatch) {
-    const imgName = sendImgMatch[1].trim();
-    finalReply = finalReply.replace(/\[SEND_IMG:\s*[^\]]+\]/gi, "").trim();
-    const savedImgPath = getSavedImage(imgName);
-    if (savedImgPath) attachments.push(new AttachmentBuilder(savedImgPath));
+  // [SEND_IMG: name] (supports multiple tags & comma/pipe-separated fallback)
+  const sendImgRegex = /\[SEND_IMG:\s*([^\]]+)\]/gi;
+  let sendMatch;
+  const sentImgNames = [];
+  while ((sendMatch = sendImgRegex.exec(finalReply)) !== null) {
+    const raw = sendMatch[1].trim();
+    if (!raw) continue;
+    const directAlias = savedAliases.get(raw.toLowerCase());
+    const directPath = directAlias || getSavedImage(raw);
+    const items = directPath
+      ? [raw]
+      : raw.split(/[,|]/).map(s => s.trim()).filter(Boolean);
+    for (const imgName of items) {
+      const savedImgPath = savedAliases.get(imgName.toLowerCase()) || getSavedImage(imgName);
+      if (savedImgPath) {
+        const baseName = path.basename(savedImgPath);
+        if (pushUniqueAttachment(savedImgPath, baseName)) {
+          sentImgNames.push(baseName);
+        }
+      } else {
+        logger.debug(`[SEND_IMG] No saved image matched "${imgName}"`);
+      }
+    }
   }
+  finalReply = finalReply.replace(/\[SEND_IMG:\s*[^\]]+\]/gi, "").trim();
 
   let shouldEmbed = false;
   if (finalReply.includes("[EMBED]")) {
@@ -813,7 +889,10 @@ async function processAndSendAIResponse({
 
   finalReply = finalReply.replace(/\n\s*\n/g, "\n\n").trim();
 
-  pushHistory(channelId, "model", finalReply, [], null, []);
+  const historyText = sentImgNames.length > 0
+    ? `${finalReply}${finalReply ? "\n" : ""}[Sent image(s): ${sentImgNames.join(", ")}]`
+    : finalReply;
+  pushHistory(channelId, "model", historyText, [], null, []);
   recordBotReply(channelId);
 
   const postReplyCount = noteTempMemoryMessage(channelId, channelMeta, 1);
@@ -821,10 +900,17 @@ async function processAndSendAIResponse({
     void maybeUpdateTempMemory(channelId, guildId, channelMeta);
   }
 
+  const MAX_FILES_PER_MSG = 10;
+  const firstFiles = attachments.slice(0, MAX_FILES_PER_MSG);
+  const extraFileBatches = [];
+  for (let i = MAX_FILES_PER_MSG; i < attachments.length; i += MAX_FILES_PER_MSG) {
+    extraFileBatches.push(attachments.slice(i, i + MAX_FILES_PER_MSG));
+  }
+
   const replyOpts = {
     allowedMentions: { repliedUser: false, parse: ['users', 'roles'] },
   };
-  if (attachments.length > 0) replyOpts.files = attachments;
+  if (firstFiles.length > 0) replyOpts.files = firstFiles;
 
   const hasModelFootnote = !!modelFooter;
 
@@ -935,6 +1021,13 @@ async function processAndSendAIResponse({
     }
   }
 
+  // Send any overflow attachment batches beyond Discord's 10-file limit
+  for (const batch of extraFileBatches) {
+    await sendFollowUp({ files: batch, allowedMentions: replyOpts.allowedMentions }).catch((err) => {
+      logger.warn(`[SendImg] Failed to send overflow attachment batch: ${err.message}`);
+    });
+  }
+
   if (sentMsg?.id) {
     const hist = getHistory(channelId);
     const lastModel = [...hist].reverse().find(e => e.role === "model" && !e.messageId);
@@ -1012,6 +1105,27 @@ client.on("messageCreate", async (message) => {
   logger.debug(`[Process] Starting generation for message from ${userName}`);
   try {
     await message.channel.sendTyping();
+
+    // If replying to a message with attachments that aren't cached in history yet (e.g. from before restart),
+    // cache them now so the model can view/save the replied-to image.
+    if (repliedMsg && repliedMsg.attachments?.size > 0) {
+      const hist = getHistory(message.channel.id);
+      const repliedEntry = hist.find(e => e.messageId === repliedMsg.id);
+      const hasLiveCache = (repliedEntry?.attachments || []).some(a => a.filepath && fs.existsSync(a.filepath));
+      if (!hasLiveCache) {
+        const repliedCached = await cacheAttachments(repliedMsg.attachments);
+        if (repliedCached.length > 0) {
+          if (repliedEntry) {
+            repliedEntry.attachments = repliedCached;
+          } else {
+            const currentEntry = hist.find(e => e.messageId === message.id);
+            if (currentEntry) {
+              currentEntry.attachments = [...repliedCached, ...(currentEntry.attachments || [])];
+            }
+          }
+        }
+      }
+    }
 
     // Sync latest reactions for messages in this channel's history from Discord cache
     for (const entry of getHistory(message.channel.id)) {
