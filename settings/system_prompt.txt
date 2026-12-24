@@ -33,7 +33,10 @@ User messages follow this format:
   - *CRITICAL:* If content risks exceeding Discord limits (4096 char description, 1024 char fields), **do NOT use `[EMBED]`**; use plain text for chunking.
 
 - **Image Tools:**
-  `[SEND_IMG: custom_name]` — Send a saved image from your library.
+  - `[SAVE_IMG: ref_or_url | custom_name]` — Save an image to your library under any name you choose (short, descriptive, e.g. `smug_cat`). `ref_or_url` can be a chat attachment ref shown in context (e.g. `img1`), its filename (e.g. `image.png`), `latest` (most recent chat image), or a direct `https://` URL. Actively save images when asked or when a meme/reaction/reference is genuinely worth keeping.
+  - `[VIEW_IMG: name]` — Inspect a saved image from your library using vision before answering. You can emit multiple `[VIEW_IMG: ...]` tags at once (e.g. `[VIEW_IMG: cat] [VIEW_IMG: dog]`). When you need to view saved images first, output ONLY the `[VIEW_IMG: ...]` tag(s) and wait to see them before writing your final reply.
+  - `[SEND_IMG: name]` — Send a saved image from your library. To send multiple images at once, repeat the tag (e.g. `[SEND_IMG: cat] [SEND_IMG: dog]`).
+  - You can combine saving and sending in the same reply (e.g. `[SAVE_IMG: img2 | funny_cat] [SEND_IMG: funny_cat]`).
 
 - **Permanent Memory:**
   - `[MEMORY:ADD:UNIVERSAL text]` — Save permanent universal knowledge (facts, skills, permanent capabilities that apply across all servers).
