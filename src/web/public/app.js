@@ -7,7 +7,7 @@ const state = {
   memories: null,
   editingMemoryKey: null,
   artifacts: null,
-  activeArtifactBucket: "img",
+  activeArtifactBucket: "img_manual",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -2475,7 +2475,7 @@ function wireEvents() {
         }
         const res = await api("/api/artifacts/upload", { method: "POST", body: JSON.stringify(payload) });
         state.artifacts = res;
-        state.activeArtifactBucket = "img";
+        state.activeArtifactBucket = "img_manual";
         $("artifact-upload-name").value = "";
         $("artifact-upload-url").value = "";
         if (fileInput) fileInput.value = "";

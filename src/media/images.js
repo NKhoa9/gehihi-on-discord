@@ -208,7 +208,9 @@ export async function searchGoogleImage(query) {
   return null;
 }
 
-export async function downloadImageToLib(url, customName = null, isCustomUserImg = false) {
+const AI_IMAGE_SOURCES = new Set(["chat", "ai", "ai_url", "ai_search"]);
+
+export async function downloadImageToLib(url, customName = null, isCustomUserImg = false, source = null) {
   const targetLib = isCustomUserImg ? ART_CUSTOM_IMG : ART_IMG;
   const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`HTTP ${res.status} — server returned an error`);
@@ -231,12 +233,16 @@ export async function downloadImageToLib(url, customName = null, isCustomUserImg
 
   fs.writeFileSync(filepath, buffer);
   logger.log(`[SaveImg] Validated & saved: ${filename} (${(buffer.length / 1024).toFixed(1)}KB, ${mime})`);
-
+  const resolvedSource = source || (isCustomUserImg ? "custom_img" : "url");
+  const origin = AI_IMAGE_SOURCES.has(String(resolvedSource).toLowerCase()) ? "ai" : "manual";
   updateImgInfo(targetLib, filename, {
+    source: resolvedSource,
+    origin,
     sourceUrl: url,
     downloadedAt: new Date().toISOString(),
     sizeBytes: buffer.length,
     mimeType: mime,
   });
+  
   return { filepath, filename };
 }
