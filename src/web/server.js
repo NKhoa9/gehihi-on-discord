@@ -76,6 +76,28 @@ import {
 import { resetSettings, RESET_SCOPE_KEYS } from "../core/reset_settings.js";
 import { getRateLimitSnapshot, probeModelsAvailability, testModelAvailability, categorizeRateLimit } from "../ai/rate_limits.js";
 import {
+  getAllPermanentMemories,
+  addPermanentMemory,
+  updatePermanentMemory,
+  deletePermanentMemory,
+  clearPermanentMemories,
+  getAllTempMemories,
+  setTempMemory,
+  clearTempMemory,
+  clearAllTempMemories,
+} from "../core/memory.js";
+import { downloadImageToLib } from "../media/images.js";
+import {
+  getArtifactsSummary,
+  listArtifacts,
+  resolveArtifactFile,
+  saveUploadedImageToLib,
+  renameArtifact,
+  deleteArtifact,
+  clearArtifactBucket,
+  promoteArtifactToLibrary,
+} from "../media/artifacts.js";
+import {
   initWebAuth,
   getAuthenticatedUser,
   verifyPasswordLogin,
@@ -817,6 +839,137 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
           const level = url.searchParams.get("level") || "all";
           const category = url.searchParams.get("category") || "all";
           return sendJson(res, 200, tailLogLines({ lines, level, category }));
+        }
+
+        // ── Memories management ─────────────────────────────────────────────
+        if (req.method === "GET" && pathname === "/api/memories") {
+          return sendJson(res, 200, {
+            permanent: getAllPermanentMemories(),
+            temp: getAllTempMemories(),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/memories") {
+          const body = await readJsonBody(req);
+          const action = String(body.action || "").trim();
+          let result;
+          if (action === "add") {
+            result = addPermanentMemory(body.scope, body.text, body.guildId || null);
+          } else if (action === "edit") {
+            result = updatePermanentMemory(body.scope, body.id, body.text, body.guildId || null);
+          } else if (action === "delete") {
+            result = deletePermanentMemory(body.scope, body.id, body.guildId || null);
+          } else if (action === "clear") {
+            if (body.scope === "temp") {
+              clearAllTempMemories();
+              result = { success: true };
+            } else {
+              result = clearPermanentMemories(body.scope, body.guildId || null);
+            }
+          } else if (action === "temp_edit") {
+            const channelId = String(body.channelId || "").trim();
+            if (!channelId) return sendJson(res, 400, { error: "Channel ID is required." });
+            setTempMemory(channelId, String(body.summary || ""));
+            result = { success: true };
+          } else if (action === "temp_delete") {
+            const channelId = String(body.channelId || "").trim();
+            if (!channelId) return sendJson(res, 400, { error: "Channel ID is required." });
+            clearTempMemory(channelId);
+            result = { success: true };
+          } else {
+            return sendJson(res, 400, { error: "Unknown memory action." });
+          }
+          if (!result?.success) return sendJson(res, 400, { error: result?.error || "Operation failed." });
+          return sendJson(res, 200, {
+            ...result,
+            permanent: getAllPermanentMemories(),
+            temp: getAllTempMemories(),
+          });
+        }
+
+        // ── Saved images & artifacts management ─────────────────────────────
+        if (req.method === "GET" && pathname === "/api/artifacts") {
+          const bucketKey = url.searchParams.get("bucket") || "img";
+          const listed = listArtifacts(bucketKey);
+          if (!listed.success) return sendJson(res, 400, { error: listed.error });
+          return sendJson(res, 200, {
+            summary: getArtifactsSummary(),
+            ...listed,
+          });
+        }
+
+        if (req.method === "GET" && pathname === "/api/artifacts/file") {
+          const bucketKey = url.searchParams.get("bucket") || "img";
+          const name = url.searchParams.get("name") || "";
+          const file = resolveArtifactFile(bucketKey, name);
+          if (!file) return sendJson(res, 404, { error: "Artifact not found." });
+
+          const safeDownloadName = file.filename.replace(/["\r\n\\]/g, "_");
+          const headers = {
+            "Content-Type": file.mimeType,
+            "Content-Length": file.sizeBytes,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=60",
+          };
+          if (url.searchParams.get("download") === "1") {
+            headers["Content-Disposition"] = `attachment; filename="${safeDownloadName}"`;
+          }
+          res.writeHead(200, headers);
+          fs.createReadStream(file.filepath).pipe(res);
+          return;
+        }
+
+        if (req.method === "POST" && pathname === "/api/artifacts/upload") {
+          const body = await readJsonBody(req, 22 * 1024 * 1024);
+          const customName = String(body.name || "").trim() || null;
+          if (body.url) {
+            try {
+              const saved = await downloadImageToLib(String(body.url).trim(), customName, false);
+              return sendJson(res, 200, {
+                success: true,
+                filename: saved.filename,
+                summary: getArtifactsSummary(),
+                ...listArtifacts("img"),
+              });
+            } catch (err) {
+              return sendJson(res, 400, { error: err.message || "Failed to download image from URL." });
+            }
+          }
+          const rawB64 = String(body.dataBase64 || "").trim();
+          if (!rawB64) return sendJson(res, 400, { error: "Provide an image file or URL." });
+          const cleanB64 = rawB64.replace(/^data:[^;]+;base64,/i, "");
+          const buffer = Buffer.from(cleanB64, "base64");
+          const result = saveUploadedImageToLib(buffer, customName, body.mimeType || "");
+          if (!result.success) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, {
+            ...result,
+            summary: getArtifactsSummary(),
+            ...listArtifacts("img"),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/artifacts/action") {
+          const body = await readJsonBody(req);
+          const action = String(body.action || "").trim();
+          const bucketKey = String(body.bucket || "img").trim();
+          let result;
+          if (action === "rename") {
+            result = renameArtifact(bucketKey, body.name, body.newName);
+          } else if (action === "delete") {
+            result = deleteArtifact(bucketKey, body.name);
+          } else if (action === "promote") {
+            result = promoteArtifactToLibrary(bucketKey, body.name, body.customName || null);
+          } else if (action === "clear") {
+            result = clearArtifactBucket(bucketKey);
+          } else {
+            return sendJson(res, 400, { error: "Unknown artifact action." });
+          }
+          if (!result?.success) return sendJson(res, 400, { error: result?.error || "Operation failed." });
+          return sendJson(res, 200, {
+            ...result,
+            summary: getArtifactsSummary(),
+            ...listArtifacts(bucketKey),
+          });
         }
 
         if (req.method === "POST" && pathname === "/api/schedule") {

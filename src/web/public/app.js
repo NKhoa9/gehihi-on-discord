@@ -3,6 +3,11 @@ const state = {
   pendingConfirm: null,
   autoFetchedGoogle: false,
   routingEditor: null,
+  activeTab: "overview",
+  memories: null,
+  editingMemoryKey: null,
+  artifacts: null,
+  activeArtifactBucket: "img",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1541,6 +1546,390 @@ function renderSchedule() {
   });
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function resolveGuildLabel(guildId) {
+  const g = state.app?.bot?.guilds?.find((x) => x.id === guildId);
+  return g ? `${g.name} (${guildId})` : guildId;
+}
+
+function populateMemoryGuildSelect() {
+  const sel = $("memory-add-guild-select");
+  const inp = $("memory-add-guild-input");
+  if (!sel || !inp) return;
+  const guilds = state.app?.bot?.guilds || [];
+  if (guilds.length === 0) {
+    sel.classList.add("hidden");
+    return;
+  }
+  sel.classList.remove("hidden");
+  sel.innerHTML = `<option value="">Pick a server (or type ID)...</option>` +
+    guilds.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)} (${escapeHtml(g.id)})</option>`).join("");
+  sel.onchange = () => { if (sel.value) inp.value = sel.value; };
+}
+
+async function loadMemories() {
+  try {
+    state.memories = await api("/api/memories");
+    renderMemories();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+function renderMemoryCard(item, { scope, guildId = null, channelId = null, isTemp = false }) {
+  const key = isTemp ? `temp:${channelId}` : `${scope}:${guildId || "global"}:${item.id}`;
+  const isEditing = state.editingMemoryKey === key;
+  const textVal = isTemp ? item.summary : item.text;
+  const timeStr = item.updatedAt
+    ? new Date(item.updatedAt).toLocaleString()
+    : (item.createdAt ? new Date(item.createdAt).toLocaleString() : "");
+
+  const headerLeft = isTemp
+    ? `<strong>#${escapeHtml(item.channelName || channelId)}</strong> ${item.isPrivate ? `<span class="pill pill-warn">private</span>` : ""} <span class="pill pill-muted">${escapeHtml(item.ageLabel || "")}</span> ${item.guildId ? `<span class="muted small">${escapeHtml(resolveGuildLabel(item.guildId))}</span>` : ""}`
+    : `<code>${escapeHtml(item.id || "N/A")}</code> <span class="muted small">${escapeHtml(timeStr)}</span>`;
+
+  if (isEditing) {
+    return `
+      <div class="memory-item" data-mem-key="${escapeHtml(key)}">
+        <div class="memory-item-head">${headerLeft}</div>
+        <textarea class="memory-edit-area" data-mem-textarea="${escapeHtml(key)}">${escapeHtml(textVal)}</textarea>
+        <div class="btn-group">
+          <button type="button" class="btn btn-xs btn-primary" data-mem-save="${escapeHtml(key)}" data-mem-scope="${escapeHtml(scope)}" data-mem-id="${escapeHtml(item.id || "")}" data-mem-guild="${escapeHtml(guildId || "")}" data-mem-channel="${escapeHtml(channelId || "")}">Save</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-mem-cancel="1">Cancel</button>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="memory-item">
+      <div class="memory-item-head">
+        <div class="routing-group-meta">${headerLeft}</div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-xs btn-secondary" data-mem-edit="${escapeHtml(key)}">Edit</button>
+          <button type="button" class="btn btn-xs btn-danger" data-mem-delete="${escapeHtml(scope)}" data-mem-id="${escapeHtml(item.id || "")}" data-mem-guild="${escapeHtml(guildId || "")}" data-mem-channel="${escapeHtml(channelId || "")}">Delete</button>
+        </div>
+      </div>
+      <div class="memory-item-text">${escapeHtml(textVal)}</div>
+    </div>
+  `;
+}
+
+function renderMemories() {
+  populateMemoryGuildSelect();
+  const data = state.memories || { permanent: { universal: [], servers: {} }, temp: [] };
+  const universal = data.permanent?.universal || [];
+  const servers = data.permanent?.servers || {};
+  const temp = data.temp || [];
+  const serverTotal = Object.values(servers).reduce((sum, arr) => sum + (arr?.length || 0), 0);
+
+  const statsEl = $("memories-stats");
+  if (statsEl) {
+    statsEl.innerHTML = [
+      { title: "Universal Memories", value: universal.length, sub: "Active across all servers" },
+      { title: "Server Memories", value: serverTotal, sub: `${Object.keys(servers).length} server(s)` },
+      { title: "Temporary Memories", value: temp.length, sub: "Active channel summaries" },
+    ].map((c) => `
+      <div class="stat-card">
+        <div class="stat-title">${escapeHtml(c.title)}</div>
+        <div class="stat-value">${escapeHtml(c.value)}</div>
+        <div class="stat-sub">${escapeHtml(c.sub)}</div>
+      </div>
+    `).join("");
+  }
+
+  const query = ($("memories-search")?.value || "").trim().toLowerCase();
+  const matchQuery = (txt) => !query || String(txt || "").toLowerCase().includes(query);
+
+  const uFiltered = universal.filter((m) => matchQuery(m.text) || matchQuery(m.id));
+  $("memories-universal-list").innerHTML = uFiltered.length === 0
+    ? `<span class="muted small">${universal.length === 0 ? "No universal memories saved." : "No memories match your filter."}</span>`
+    : uFiltered.map((m) => renderMemoryCard(m, { scope: "universal" })).join("");
+
+  const serverEntries = Object.entries(servers);
+  const sBlocks = [];
+  for (const [guildId, list] of serverEntries) {
+    const filtered = (list || []).filter((m) => matchQuery(m.text) || matchQuery(m.id) || matchQuery(guildId));
+    if (query && filtered.length === 0) continue;
+    sBlocks.push(`
+      <div class="pool-box">
+        <div class="pool-header">
+          <div>
+            <strong>${escapeHtml(resolveGuildLabel(guildId))}</strong>
+            <span class="pill pill-muted">${list.length}</span>
+          </div>
+          <button type="button" class="btn btn-xs btn-danger" data-mem-clear-guild="${escapeHtml(guildId)}">Clear Server</button>
+        </div>
+        <div class="stack">
+          ${filtered.map((m) => renderMemoryCard(m, { scope: "server", guildId })).join("")}
+        </div>
+      </div>
+    `);
+  }
+  $("memories-servers-list").innerHTML = sBlocks.length === 0
+    ? `<span class="muted small">${serverEntries.length === 0 ? "No server-specific memories saved." : "No server memories match your filter."}</span>`
+    : sBlocks.join("");
+
+  const tFiltered = temp.filter((t) => matchQuery(t.summary) || matchQuery(t.channelName) || matchQuery(t.channelId));
+  $("memories-temp-list").innerHTML = tFiltered.length === 0
+    ? `<span class="muted small">${temp.length === 0 ? "No active temporary memories." : "No temporary memories match your filter."}</span>`
+    : tFiltered.map((t) => renderMemoryCard(t, { scope: "temp", channelId: t.channelId, isTemp: true })).join("");
+
+  // Wire buttons inside memory lists
+  document.querySelectorAll("[data-mem-edit]").forEach((btn) => {
+    btn.onclick = () => {
+      state.editingMemoryKey = btn.dataset.memEdit;
+      renderMemories();
+    };
+  });
+  document.querySelectorAll("[data-mem-cancel]").forEach((btn) => {
+    btn.onclick = () => {
+      state.editingMemoryKey = null;
+      renderMemories();
+    };
+  });
+  document.querySelectorAll("[data-mem-save]").forEach((btn) => {
+    btn.onclick = async () => {
+      const key = btn.dataset.memSave;
+      const scope = btn.dataset.memScope;
+      const ta = document.querySelector(`[data-mem-textarea="${CSS.escape(key)}"]`);
+      const text = (ta?.value || "").trim();
+      if (!text) { showToast("Text cannot be empty.", "error"); return; }
+      try {
+        const payload = scope === "temp"
+          ? { action: "temp_edit", channelId: btn.dataset.memChannel, summary: text }
+          : { action: "edit", scope, id: btn.dataset.memId, guildId: btn.dataset.memGuild || null, text };
+        state.memories = await api("/api/memories", { method: "POST", body: JSON.stringify(payload) });
+        state.editingMemoryKey = null;
+        showToast("Memory updated.", "success");
+        renderMemories();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+  document.querySelectorAll("[data-mem-delete]").forEach((btn) => {
+    btn.onclick = async () => {
+      const scope = btn.dataset.memDelete;
+      const label = scope === "temp" ? "this temporary memory" : `memory ${btn.dataset.memId}`;
+      if (!window.confirm(`Delete ${label}?`)) return;
+      try {
+        const payload = scope === "temp"
+          ? { action: "temp_delete", channelId: btn.dataset.memChannel }
+          : { action: "delete", scope, id: btn.dataset.memId, guildId: btn.dataset.memGuild || null };
+        state.memories = await api("/api/memories", { method: "POST", body: JSON.stringify(payload) });
+        showToast("Memory deleted.", "success");
+        renderMemories();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+  document.querySelectorAll("[data-mem-clear-guild]").forEach((btn) => {
+    btn.onclick = async () => {
+      const guildId = btn.dataset.memClearGuild;
+      if (!window.confirm(`Clear ALL permanent memories for ${resolveGuildLabel(guildId)}?`)) return;
+      try {
+        state.memories = await api("/api/memories", {
+          method: "POST",
+          body: JSON.stringify({ action: "clear", scope: "server", guildId }),
+        });
+        showToast("Server memories cleared.", "success");
+        renderMemories();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+}
+
+async function loadArtifacts(bucket = state.activeArtifactBucket) {
+  try {
+    state.activeArtifactBucket = bucket;
+    state.artifacts = await api(`/api/artifacts?bucket=${encodeURIComponent(bucket)}`);
+    renderArtifacts();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+function artifactFileUrl(bucket, name, download = false) {
+  return `/api/artifacts/file?bucket=${encodeURIComponent(bucket)}&name=${encodeURIComponent(name)}${download ? "&download=1" : ""}`;
+}
+
+async function openArtifactPreview(item) {
+  const modal = $("artifact-preview-modal");
+  if (!modal) return;
+  const url = artifactFileUrl(item.bucket, item.name);
+  const dlUrl = artifactFileUrl(item.bucket, item.name, true);
+  $("preview-title").textContent = item.name;
+  $("preview-meta").textContent = `${item.mimeType} • ${formatBytes(item.sizeBytes)} • ${new Date(item.updatedAt).toLocaleString()}${item.originalFilename ? ` • orig: ${item.originalFilename}` : ""}`;
+  $("preview-download-link").href = dlUrl;
+  $("preview-download-link").setAttribute("download", item.name);
+
+  const body = $("preview-body");
+  if (item.kind === "image") {
+    body.innerHTML = `<img src="${escapeHtml(url)}" alt="${escapeHtml(item.name)}" />`;
+  } else if (item.kind === "video") {
+    body.innerHTML = `<video src="${escapeHtml(url)}" controls autoplay muted></video>`;
+  } else if (item.kind === "audio") {
+    body.innerHTML = `<audio src="${escapeHtml(url)}" controls></audio>`;
+  } else if (item.kind === "text") {
+    body.innerHTML = `<pre class="preview-text">Loading...</pre>`;
+    try {
+      const resp = await fetch(url);
+      const txt = await resp.text();
+      body.innerHTML = `<pre class="preview-text">${escapeHtml(txt.slice(0, 50000))}</pre>`;
+    } catch (err) {
+      body.innerHTML = `<pre class="preview-text">Failed to load file: ${escapeHtml(err.message)}</pre>`;
+    }
+  } else {
+    body.innerHTML = `<div class="muted">No inline preview available for this file type. Use Download below.</div>`;
+  }
+  modal.classList.remove("hidden");
+}
+
+function closeArtifactPreview() {
+  const modal = $("artifact-preview-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  $("preview-body").innerHTML = "";
+}
+
+function renderArtifacts() {
+  const data = state.artifacts;
+  if (!data) return;
+  const summary = data.summary || [];
+  const bucket = data.bucket || { key: state.activeArtifactBucket, label: "Artifacts", pathLabel: "", description: "", allowUpload: false };
+  const items = data.items || [];
+
+  $("artifacts-buckets-bar").innerHTML = summary.map((b) => `
+    <button type="button" class="bucket-card ${b.key === bucket.key ? "active" : ""}" data-artifact-bucket="${escapeHtml(b.key)}">
+      <div class="bucket-label">${escapeHtml(b.label)}</div>
+      <div class="bucket-meta">${b.count} file${b.count === 1 ? "" : "s"} • ${escapeHtml(formatBytes(b.totalBytes))}</div>
+    </button>
+  `).join("");
+  document.querySelectorAll("[data-artifact-bucket]").forEach((btn) => {
+    btn.onclick = () => loadArtifacts(btn.dataset.artifactBucket);
+  });
+
+  $("artifacts-upload-card").classList.toggle("hidden", !bucket.allowUpload);
+  $("artifacts-bucket-title").textContent = `${bucket.label} (${items.length})`;
+  $("artifacts-bucket-desc").textContent = `${bucket.pathLabel} — ${bucket.description} • ${formatBytes(data.totalBytes || 0)}`;
+
+  const query = ($("artifacts-search")?.value || "").trim().toLowerCase();
+  const filtered = items.filter((item) =>
+    !query ||
+    item.name.toLowerCase().includes(query) ||
+    (item.originalFilename || "").toLowerCase().includes(query) ||
+    (item.source || "").toLowerCase().includes(query)
+  );
+
+  const grid = $("artifacts-grid");
+  if (filtered.length === 0) {
+    grid.innerHTML = `<div class="muted small">${items.length === 0 ? "This bucket is empty." : "No files match your filter."}</div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.map((item) => {
+    const url = artifactFileUrl(item.bucket, item.name);
+    const dlUrl = artifactFileUrl(item.bucket, item.name, true);
+    let thumb;
+    if (item.kind === "image") {
+      thumb = `<img src="${escapeHtml(url)}" alt="${escapeHtml(item.name)}" loading="lazy" />`;
+    } else if (item.kind === "video") {
+      thumb = `<video src="${escapeHtml(url)}" muted preload="metadata"></video>`;
+    } else if (item.kind === "audio") {
+      thumb = `<span class="artifact-thumb-icon">🎵</span>`;
+    } else if (item.kind === "text") {
+      thumb = `<span class="artifact-thumb-icon">📄</span>`;
+    } else {
+      thumb = `<span class="artifact-thumb-icon">📦</span>`;
+    }
+
+    return `
+      <div class="artifact-card">
+        <div class="artifact-thumb" data-art-preview="${escapeHtml(item.name)}" title="Click to preview">${thumb}</div>
+        <div class="artifact-info">
+          <div class="artifact-name">${escapeHtml(item.name)}</div>
+          <div class="artifact-meta">
+            <span>${escapeHtml(formatBytes(item.sizeBytes))}</span>
+            <span>• ${escapeHtml(new Date(item.updatedAt).toLocaleDateString())}</span>
+            ${item.source ? `<span class="pill pill-muted">${escapeHtml(item.source)}</span>` : ""}
+          </div>
+          ${item.originalFilename && item.originalFilename !== item.name ? `<div class="muted small">from: ${escapeHtml(item.originalFilename)}</div>` : ""}
+          <div class="artifact-actions">
+            <button type="button" class="btn btn-xs btn-secondary" data-art-preview="${escapeHtml(item.name)}">View</button>
+            ${item.canRename ? `<button type="button" class="btn btn-xs btn-secondary" data-art-rename="${escapeHtml(item.name)}">Rename</button>` : ""}
+            ${item.canPromote ? `<button type="button" class="btn btn-xs btn-primary" data-art-promote="${escapeHtml(item.name)}">Save to Library</button>` : ""}
+            <a class="btn btn-xs btn-ghost" href="${escapeHtml(dlUrl)}" download="${escapeHtml(item.name)}">↓</a>
+            <button type="button" class="btn btn-xs btn-danger" data-art-delete="${escapeHtml(item.name)}">Delete</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  const itemByName = new Map(items.map((it) => [it.name, it]));
+  grid.querySelectorAll("[data-art-preview]").forEach((el) => {
+    el.onclick = () => {
+      const it = itemByName.get(el.dataset.artPreview);
+      if (it) openArtifactPreview(it);
+    };
+  });
+  grid.querySelectorAll("[data-art-rename]").forEach((btn) => {
+    btn.onclick = async () => {
+      const oldName = btn.dataset.artRename;
+      const dot = oldName.lastIndexOf(".");
+      const currentBase = dot > 0 ? oldName.slice(0, dot) : oldName;
+      const nextBase = window.prompt(`Rename "${oldName}" to (extension preserved):`, currentBase);
+      if (!nextBase || nextBase.trim() === currentBase) return;
+      try {
+        const res = await api("/api/artifacts/action", {
+          method: "POST",
+          body: JSON.stringify({ action: "rename", bucket: bucket.key, name: oldName, newName: nextBase.trim() }),
+        });
+        state.artifacts = res;
+        showToast(`Renamed to ${res.filename}`, "success");
+        renderArtifacts();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+  grid.querySelectorAll("[data-art-promote]").forEach((btn) => {
+    btn.onclick = async () => {
+      const name = btn.dataset.artPromote;
+      const dot = name.lastIndexOf(".");
+      const suggested = dot > 0 ? name.slice(0, dot) : name;
+      const customName = window.prompt(`Save a copy of "${name}" to Saved Images library as:`, suggested);
+      if (customName === null) return;
+      try {
+        const res = await api("/api/artifacts/action", {
+          method: "POST",
+          body: JSON.stringify({ action: "promote", bucket: bucket.key, name, customName: customName.trim() || suggested }),
+        });
+        state.artifacts = res;
+        showToast(`Saved to library as ${res.filename}`, "success");
+        renderArtifacts();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+  grid.querySelectorAll("[data-art-delete]").forEach((btn) => {
+    btn.onclick = async () => {
+      const name = btn.dataset.artDelete;
+      if (!window.confirm(`Delete "${name}" from ${bucket.label}? This cannot be undone.`)) return;
+      try {
+        const res = await api("/api/artifacts/action", {
+          method: "POST",
+          body: JSON.stringify({ action: "delete", bucket: bucket.key, name }),
+        });
+        state.artifacts = res;
+        showToast(`Deleted ${name}`, "success");
+        renderArtifacts();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  });
+}
+
 function renderRawJson() {
   $("raw-json-editor").value = JSON.stringify(state.app.config, null, 2);
   $("raw-errors").classList.add("hidden");
@@ -1585,7 +1974,10 @@ function wireEvents() {
       tab.classList.add("active");
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
       $(`tab-${tab.dataset.tab}`).classList.remove("hidden");
+      state.activeTab = tab.dataset.tab;
       if (tab.dataset.tab === "logging") loadLogs();
+      if (tab.dataset.tab === "memories") loadMemories();
+      if (tab.dataset.tab === "artifacts") loadArtifacts(state.activeArtifactBucket);
     };
   });
 
@@ -1615,6 +2007,9 @@ function wireEvents() {
 
   $("refresh-all-btn").onclick = async () => {
     await loadState();
+    if (state.activeTab === "memories") await loadMemories();
+    if (state.activeTab === "artifacts") await loadArtifacts(state.activeArtifactBucket);
+    if (state.activeTab === "logging") await loadLogs();
     showToast("Refreshed.", "success");
   };
 
@@ -1981,6 +2376,130 @@ function wireEvents() {
       showToast(err.message, "error");
     }
   };
+
+  // Memories
+  if ($("memory-add-scope")) {
+    $("memory-add-scope").onchange = () => {
+      const isServer = $("memory-add-scope").value === "server";
+      $("memory-add-guild-field")?.classList.toggle("hidden", !isServer);
+    };
+  }
+  if ($("memory-add-form")) {
+    $("memory-add-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const scope = $("memory-add-scope").value;
+      const guildId = scope === "server" ? $("memory-add-guild-input").value.trim() : null;
+      const text = $("memory-add-text").value.trim();
+      if (!text) return;
+      if (scope === "server" && !guildId) {
+        showToast("Select or enter a Guild ID for server memories.", "error");
+        return;
+      }
+      try {
+        state.memories = await api("/api/memories", {
+          method: "POST",
+          body: JSON.stringify({ action: "add", scope, guildId, text }),
+        });
+        $("memory-add-text").value = "";
+        showToast("Memory added.", "success");
+        renderMemories();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  }
+  $("memories-search") && ($("memories-search").oninput = renderMemories);
+  $("memories-refresh-btn") && ($("memories-refresh-btn").onclick = loadMemories);
+  $("memories-clear-universal-btn") && ($("memories-clear-universal-btn").onclick = async () => {
+    if (!window.confirm("Clear ALL universal permanent memories? This cannot be undone.")) return;
+    try {
+      state.memories = await api("/api/memories", { method: "POST", body: JSON.stringify({ action: "clear", scope: "universal" }) });
+      showToast("Universal memories cleared.", "success");
+      renderMemories();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+  $("memories-clear-temp-btn") && ($("memories-clear-temp-btn").onclick = async () => {
+    if (!window.confirm("Clear ALL active temporary memories?")) return;
+    try {
+      state.memories = await api("/api/memories", { method: "POST", body: JSON.stringify({ action: "clear", scope: "temp" }) });
+      showToast("All temporary memories cleared.", "success");
+      renderMemories();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  // Artifacts
+  $("artifacts-search") && ($("artifacts-search").oninput = renderArtifacts);
+  $("artifacts-refresh-btn") && ($("artifacts-refresh-btn").onclick = () => loadArtifacts(state.activeArtifactBucket));
+  $("artifacts-clear-btn") && ($("artifacts-clear-btn").onclick = async () => {
+    const b = state.artifacts?.bucket;
+    if (!b) return;
+    const count = state.artifacts?.totalCount || 0;
+    if (count === 0) { showToast("Bucket is already empty.", "info"); return; }
+    if (!window.confirm(`Delete ALL ${count} file(s) from ${b.label} (${b.pathLabel})? This cannot be undone.`)) return;
+    try {
+      state.artifacts = await api("/api/artifacts/action", {
+        method: "POST",
+        body: JSON.stringify({ action: "clear", bucket: b.key }),
+      });
+      showToast(`Cleared ${state.artifacts.deletedCount || 0} file(s).`, "success");
+      renderArtifacts();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+  if ($("artifact-upload-form")) {
+    $("artifact-upload-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $("artifact-upload-btn");
+      const nameInput = $("artifact-upload-name").value.trim();
+      const urlInput = $("artifact-upload-url").value.trim();
+      const fileInput = $("artifact-upload-file");
+      const file = fileInput?.files?.[0] || null;
+
+      if (!file && !urlInput) {
+        showToast("Choose an image file or enter a direct image URL.", "error");
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+      try {
+        let payload;
+        if (file) {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ""));
+            reader.onerror = () => reject(new Error("Failed to read file."));
+            reader.readAsDataURL(file);
+          });
+          const fallbackName = file.name.replace(/\.[^.]+$/, "");
+          payload = { name: nameInput || fallbackName, dataBase64: dataUrl, mimeType: file.type };
+        } else {
+          payload = { name: nameInput || null, url: urlInput };
+        }
+        const res = await api("/api/artifacts/upload", { method: "POST", body: JSON.stringify(payload) });
+        state.artifacts = res;
+        state.activeArtifactBucket = "img";
+        $("artifact-upload-name").value = "";
+        $("artifact-upload-url").value = "";
+        if (fileInput) fileInput.value = "";
+        showToast(`Saved ${res.filename} to library.`, "success");
+        renderArtifacts();
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Save to Library";
+      }
+    };
+  }
+  $("preview-close-btn") && ($("preview-close-btn").onclick = closeArtifactPreview);
+  if ($("artifact-preview-modal")) {
+    $("artifact-preview-modal").onclick = (e) => {
+      if (e.target === $("artifact-preview-modal")) closeArtifactPreview();
+    };
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("artifact-preview-modal")?.classList.contains("hidden")) {
+      closeArtifactPreview();
+    }
+  });
 
   // Raw JSON
   $("raw-format-btn").onclick = () => {
