@@ -47,14 +47,34 @@ const EXT_TO_MIME = {
   ".log": "text/plain; charset=utf-8",
 };
 
+const AI_SOURCES = new Set(["chat", "ai", "ai_url", "ai_search"]);
+
+export function classifyImageOrigin(meta = {}) {
+  if (meta?.origin === "ai" || meta?.origin === "manual") return meta.origin;
+  const src = String(meta?.source || "").toLowerCase();
+  return AI_SOURCES.has(src) ? "ai" : "manual";
+}
+
 export const ARTIFACT_BUCKETS = {
-  img: {
-    key: "img",
+  img_manual: {
+    key: "img_manual",
     dir: ART_IMG,
-    label: "Saved Images",
-    pathLabel: "artifacts/img",
-    description: "Bot image library used by [SEND_IMG] / [VIEW_IMG]",
+    originFilter: "manual",
+    label: "Manual Saved",
+    pathLabel: "artifacts/img (manual)",
+    description: "Images added via /add_image, Web UI upload, or promoted from other buckets",
     allowUpload: true,
+    allowRename: true,
+    allowPromote: false,
+  },
+  img_ai: {
+    key: "img_ai",
+    dir: ART_IMG,
+    originFilter: "ai",
+    label: "AI Saved",
+    pathLabel: "artifacts/img (AI)",
+    description: "Images the bot saved itself from chat, URL, or search",
+    allowUpload: false,
     allowRename: true,
     allowPromote: false,
   },
@@ -100,11 +120,25 @@ export const ARTIFACT_BUCKETS = {
   },
 };
 
+const LEGACY_IMG_BUCKET = {
+  key: "img",
+  dir: ART_IMG,
+  originFilter: null,
+  label: "Saved Images (All)",
+  pathLabel: "artifacts/img",
+  description: "All images in bot library (manual + AI-saved)",
+  allowUpload: true,
+  allowRename: true,
+  allowPromote: false,
+};
+
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const META_FILENAME = "img_info.json";
 
 function getBucket(bucketKey) {
-  return ARTIFACT_BUCKETS[String(bucketKey || "").trim()] || null;
+  const key = String(bucketKey || "").trim();
+  if (key === "img") return LEGACY_IMG_BUCKET;
+  return ARTIFACT_BUCKETS[key] || null;
 }
 
 export function getArtifactMimeType(filepath) {
@@ -193,7 +227,7 @@ export function resolveArtifactFile(bucketKey, filename) {
   };
 }
 
-export function listArtifacts(bucketKey = "img") {
+export function listArtifacts(bucketKey = "img_manual") {
   const bucket = getBucket(bucketKey);
   if (!bucket) return { success: false, error: `Unknown artifact bucket: ${bucketKey}` };
 
@@ -215,6 +249,9 @@ export function listArtifacts(bucketKey = "img") {
     if (!stat.isFile()) continue;
 
     const meta = infoMap[name] || {};
+    const origin = bucket.dir === ART_IMG ? classifyImageOrigin(meta) : null;
+    if (bucket.originFilter && origin !== bucket.originFilter) continue;
+
     const mimeType = meta.mimeType || getArtifactMimeType(name);
     const kind = getArtifactKind(mimeType);
     totalBytes += stat.size;
@@ -225,6 +262,7 @@ export function listArtifacts(bucketKey = "img") {
       sizeBytes: stat.size,
       mimeType,
       kind,
+      origin,
       updatedAt: meta.savedAt || meta.downloadedAt || stat.mtime.toISOString(),
       source: meta.source || (meta.sourceUrl ? "url" : null),
       sourceUrl: meta.sourceUrl || null,
@@ -295,6 +333,7 @@ export function saveUploadedImageToLib(buffer, customName = null, declaredMime =
   const infoMap = readInfoMap(ART_IMG);
   infoMap[filename] = {
     source: "web_upload",
+    origin: "manual",
     originalFilename: customName ? String(customName) : filename,
     savedAt: new Date().toISOString(),
     sizeBytes: buffer.length,
@@ -314,6 +353,11 @@ export function renameArtifact(bucketKey, oldName, newName) {
   const target = resolveArtifactFile(bucketKey, oldName);
   if (!target) return { success: false, error: "File not found." };
 
+  const infoMap = readInfoMap(bucket.dir);
+  if (bucket.originFilter && classifyImageOrigin(infoMap[target.filename]) !== bucket.originFilter) {
+    return { success: false, error: `File does not belong to ${bucket.label}.` };
+  }
+
   const ext = path.extname(target.filename);
   const rawNew = String(newName || "").trim();
   if (!rawNew) return { success: false, error: "New name is required." };
@@ -328,7 +372,6 @@ export function renameArtifact(bucketKey, oldName, newName) {
   const nextPath = path.join(bucket.dir, finalName);
   fs.renameSync(target.filepath, nextPath);
 
-  const infoMap = readInfoMap(bucket.dir);
   if (infoMap[target.filename]) {
     infoMap[finalName] = infoMap[target.filename];
     delete infoMap[target.filename];
@@ -346,9 +389,13 @@ export function deleteArtifact(bucketKey, filename) {
   const target = resolveArtifactFile(bucketKey, filename);
   if (!target) return { success: false, error: "File not found." };
 
+  const infoMap = readInfoMap(bucket.dir);
+  if (bucket.originFilter && classifyImageOrigin(infoMap[target.filename]) !== bucket.originFilter) {
+    return { success: false, error: `File does not belong to ${bucket.label}.` };
+  }
+
   fs.unlinkSync(target.filepath);
 
-  const infoMap = readInfoMap(bucket.dir);
   if (infoMap[target.filename]) {
     delete infoMap[target.filename];
     writeInfoMap(bucket.dir, infoMap);
@@ -363,24 +410,32 @@ export function clearArtifactBucket(bucketKey) {
   if (!bucket) return { success: false, error: "Unknown artifact bucket." };
 
   fs.mkdirSync(bucket.dir, { recursive: true });
+  const infoFile = path.join(bucket.dir, META_FILENAME);
+  const infoMap = readInfoMap(bucket.dir);
+  let infoChanged = false;
   let deletedCount = 0;
+
   for (const name of fs.readdirSync(bucket.dir)) {
     if (name === META_FILENAME) continue;
+    if (bucket.originFilter && classifyImageOrigin(infoMap[name]) !== bucket.originFilter) continue;
     const full = path.join(bucket.dir, name);
     try {
       const stat = fs.statSync(full);
       if (stat.isFile()) {
         fs.unlinkSync(full);
         deletedCount++;
+        if (infoMap[name]) {
+          delete infoMap[name];
+          infoChanged = true;
+        }
       }
     } catch (err) {
       logger.warn(`[Artifacts] Failed to delete ${bucket.key}/${name}:`, err.message);
     }
   }
 
-  const infoFile = path.join(bucket.dir, META_FILENAME);
-  if (fs.existsSync(infoFile)) {
-    writeInfoMap(bucket.dir, {});
+  if (fs.existsSync(infoFile) && (infoChanged || !bucket.originFilter)) {
+    writeInfoMap(bucket.dir, bucket.originFilter ? infoMap : {});
   }
 
   logger.log(`[Artifacts] Cleared ${deletedCount} file(s) from ${bucket.pathLabel}`);
@@ -388,7 +443,7 @@ export function clearArtifactBucket(bucketKey) {
 }
 
 export function promoteArtifactToLibrary(bucketKey, filename, customName = null) {
-  if (bucketKey === "img") {
+  if (bucketKey === "img" || bucketKey === "img_manual" || bucketKey === "img_ai") {
     return { success: false, error: "File is already in Saved Images." };
   }
   const source = resolveArtifactFile(bucketKey, filename);
@@ -412,6 +467,7 @@ export function promoteArtifactToLibrary(bucketKey, filename, customName = null)
   const infoMap = readInfoMap(ART_IMG);
   infoMap[nextName] = {
     source: bucketKey,
+    origin: "manual",
     originalFilename: source.filename,
     savedAt: new Date().toISOString(),
     sizeBytes: buffer.length,

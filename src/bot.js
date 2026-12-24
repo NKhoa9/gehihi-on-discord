@@ -767,7 +767,7 @@ async function processAndSendAIResponse({
       const url = await searchGoogleImage(query);
       if (url) {
         const customName = query.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "").substring(0, 50);
-        const result = await downloadImageToLib(url, customName);
+        const result = await downloadImageToLib(url, customName, false, "ai_search");
         attachments.push(new AttachmentBuilder(result.filepath, { name: result.filename }));
       } else {
         searchImgWarnings.push(`⚠️ *Found no images for "${query}"*`);
@@ -787,7 +787,7 @@ async function processAndSendAIResponse({
     const url = saveMatch[1].trim();
     const customName = saveMatch[2].trim();
     try {
-      await downloadImageToLib(url, customName);
+      await downloadImageToLib(url, customName, false, "ai_url");
     } catch (err) {
       saveImgWarnings.push(`⚠️ *Failed to save image "${customName}": ${err.message}*`);
     }
@@ -1646,7 +1646,7 @@ client.on("interactionCreate", async (interaction) => {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       try {
-        const { filename } = await downloadImageToLib(targetUrl, customName);
+        const { filename } = await downloadImageToLib(targetUrl, customName, false, "add_image");
         const totalImages = getSavedImagesList().length;
         return interaction.editReply({ content: `✅ Image saved as \`${filename}\`. Library now has **${totalImages}** image(s).` });
       } catch (err) {
@@ -1757,7 +1757,7 @@ client.on("interactionCreate", async (interaction) => {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     try {
-      const { filename } = await downloadImageToLib(targetUrl, customName, true);
+      const { filename } = await downloadImageToLib(targetUrl, customName, true, "custom_img");
       recordImgUpload(interaction.user.id);
       const totalImages = getSavedImagesList().length;
       const remaining = IMG_RATE_LIMIT - (userImgRateMap.get(interaction.user.id)?.length || 0);

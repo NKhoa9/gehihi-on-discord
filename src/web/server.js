@@ -889,7 +889,7 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
 
         // ── Saved images & artifacts management ─────────────────────────────
         if (req.method === "GET" && pathname === "/api/artifacts") {
-          const bucketKey = url.searchParams.get("bucket") || "img";
+          const bucketKey = url.searchParams.get("bucket") || "img_manual";
           const listed = listArtifacts(bucketKey);
           if (!listed.success) return sendJson(res, 400, { error: listed.error });
           return sendJson(res, 200, {
@@ -924,12 +924,12 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
           const customName = String(body.name || "").trim() || null;
           if (body.url) {
             try {
-              const saved = await downloadImageToLib(String(body.url).trim(), customName, false);
+              const saved = await downloadImageToLib(String(body.url).trim(), customName, false, "web_url");
               return sendJson(res, 200, {
                 success: true,
                 filename: saved.filename,
                 summary: getArtifactsSummary(),
-                ...listArtifacts("img"),
+                ...listArtifacts("img_manual"),
               });
             } catch (err) {
               return sendJson(res, 400, { error: err.message || "Failed to download image from URL." });
@@ -944,7 +944,7 @@ export function startWebServer({ client, getAIPaused, setAIPaused, onScheduleTas
           return sendJson(res, 200, {
             ...result,
             summary: getArtifactsSummary(),
-            ...listArtifacts("img"),
+            ...listArtifacts("img_manual"),
           });
         }
 

@@ -97,7 +97,9 @@ export async function searchGoogleImage(query) {
   return null;
 }
 
-export async function downloadImageToLib(url, customName = null, isCustomUserImg = false) {
+const AI_IMAGE_SOURCES = new Set(["chat", "ai", "ai_url", "ai_search"]);
+
+export async function downloadImageToLib(url, customName = null, isCustomUserImg = false, source = null) {
   const targetLib = isCustomUserImg ? ART_CUSTOM_IMG : ART_IMG;
   const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`HTTP ${res.status} — server returned an error`);
@@ -132,8 +134,15 @@ export async function downloadImageToLib(url, customName = null, isCustomUserImg
     const infoFile = path.join(targetLib, "img_info.json");
     let infoData = {};
     if (fs.existsSync(infoFile)) infoData = JSON.parse(fs.readFileSync(infoFile, "utf8"));
+    const resolvedSource = source || (isCustomUserImg ? "custom_img" : "url");
+    const origin = AI_IMAGE_SOURCES.has(String(resolvedSource).toLowerCase()) ? "ai" : "manual";
     infoData[filename] = {
-      sourceUrl: url, downloadedAt: new Date().toISOString(), sizeBytes: buffer.length, mimeType: mime
+      source: resolvedSource,
+      origin,
+      sourceUrl: url,
+      downloadedAt: new Date().toISOString(),
+      sizeBytes: buffer.length,
+      mimeType: mime,
     };
     fs.writeFileSync(infoFile, JSON.stringify(infoData, null, 2), "utf8");
   } catch (err) {
