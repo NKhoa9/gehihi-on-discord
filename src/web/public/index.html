@@ -69,6 +69,8 @@
           <button class="tab" data-tab="keys"><span class="tab-label">API Keys</span></button>
           <button class="tab" data-tab="logging"><span class="tab-label">Logging & Logs</span></button>
           <button class="tab" data-tab="schedule"><span class="tab-label">Scheduled Tasks</span></button>
+          <button class="tab" data-tab="memories"><span class="tab-label">Memories</span></button>
+          <button class="tab" data-tab="artifacts"><span class="tab-label">Artifacts</span></button>
           <button class="tab" data-tab="danger"><span class="tab-label">Danger Zone</span></button>
         </nav>
       </aside>
@@ -546,6 +548,123 @@ gemini-3.5-flash
         </div>
       </section>
 
+      <!-- Tab: Memories -->
+      <section id="tab-memories" class="tab-panel hidden">
+        <div class="grid-cards" id="memories-stats"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🧠 Add Permanent Memory</h2>
+              <p class="muted small">Stored in <code>artifacts/memories.json</code>. Universal applies everywhere; Server applies to one Discord guild.</p>
+            </div>
+          </div>
+          <form id="memory-add-form" class="form-grid">
+            <label class="field">
+              <span>Scope</span>
+              <select id="memory-add-scope">
+                <option value="universal">Universal (all servers)</option>
+                <option value="server">Server-specific</option>
+              </select>
+            </label>
+            <label class="field hidden" id="memory-add-guild-field">
+              <span>Server / Guild</span>
+              <select id="memory-add-guild-select" class="hidden"></select>
+              <input id="memory-add-guild-input" type="text" placeholder="Discord Guild ID" />
+            </label>
+            <label class="field full-span">
+              <span>Memory Text</span>
+              <textarea id="memory-add-text" rows="2" placeholder="Write a concise permanent fact, preference, or lore note..." required></textarea>
+            </label>
+            <div class="form-actions full-span">
+              <button type="submit" class="btn btn-primary">Add Memory</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>🌐 Permanent — Universal Memories</h3>
+              <p class="muted small">Active across all servers</p>
+            </div>
+            <div class="btn-group">
+              <input id="memories-search" type="text" placeholder="Filter memories..." class="compact-input" />
+              <button id="memories-refresh-btn" type="button" class="btn btn-sm btn-secondary">Refresh</button>
+              <button id="memories-clear-universal-btn" type="button" class="btn btn-sm btn-danger">Clear Universal</button>
+            </div>
+          </div>
+          <div id="memories-universal-list" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>🏰 Permanent — Server Memories</h3>
+              <p class="muted small">Grouped by Discord guild ID</p>
+            </div>
+          </div>
+          <div id="memories-servers-list" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>📝 Temporary Memories (In-Memory)</h3>
+              <p class="muted small">Rolling per-channel summaries cleared on restart or TTL expiry</p>
+            </div>
+            <button id="memories-clear-temp-btn" type="button" class="btn btn-sm btn-danger">Clear All Temp</button>
+          </div>
+          <div id="memories-temp-list" class="stack"></div>
+        </div>
+      </section>
+
+      <!-- Tab: Artifacts -->
+      <section id="tab-artifacts" class="tab-panel hidden">
+        <div id="artifacts-buckets-bar" class="bucket-bar"></div>
+
+        <div id="artifacts-upload-card" class="card">
+          <div class="card-header">
+            <div>
+              <h2>📤 Add Image to Manual Saved Library</h2>
+              <p class="muted small">Upload an image file or import from a direct URL into <code>artifacts/img</code> (tagged as manual)</p>
+            </div>
+          </div>
+          <form id="artifact-upload-form" class="form-grid">
+            <label class="field">
+              <span>Custom Name (optional)</span>
+              <input id="artifact-upload-name" type="text" placeholder="e.g. smug_cat" />
+            </label>
+            <label class="field">
+              <span>Upload Image File</span>
+              <input id="artifact-upload-file" type="file" accept="image/*" />
+            </label>
+            <label class="field full-span">
+              <span>Or Import from Direct URL</span>
+              <input id="artifact-upload-url" type="url" placeholder="https://example.com/image.png" />
+            </label>
+            <div class="form-actions full-span">
+              <button id="artifact-upload-btn" type="submit" class="btn btn-primary">Save to Library</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 id="artifacts-bucket-title">🖼️ Manual Saved</h2>
+              <p class="muted small" id="artifacts-bucket-desc">artifacts/img (manual)</p>
+            </div>
+            <div class="btn-group">
+              <input id="artifacts-search" type="text" placeholder="Filter by filename..." class="compact-input" />
+              <button id="artifacts-refresh-btn" type="button" class="btn btn-sm btn-secondary">Refresh</button>
+              <button id="artifacts-clear-btn" type="button" class="btn btn-sm btn-danger">Clear Bucket</button>
+            </div>
+          </div>
+          <div id="artifacts-grid" class="artifact-grid"></div>
+        </div>
+      </section>
+
       <!-- Tab: Danger Zone -->
       <section id="tab-danger" class="tab-panel hidden">
         <div class="card">
@@ -610,6 +729,23 @@ gemini-3.5-flash
         </div>
       </section>
       </main>
+    </div>
+  </div>
+
+  <!-- Artifact Preview Modal -->
+  <div id="artifact-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-wide">
+      <div class="card-header">
+        <div>
+          <h3 id="preview-title">Preview</h3>
+          <p class="muted small" id="preview-meta"></p>
+        </div>
+        <button id="preview-close-btn" class="btn btn-sm btn-ghost" type="button">✕ Close</button>
+      </div>
+      <div id="preview-body" class="preview-body"></div>
+      <div class="modal-actions">
+        <a id="preview-download-link" class="btn btn-sm btn-secondary" href="#" download>⬇️ Download</a>
+      </div>
     </div>
   </div>
 

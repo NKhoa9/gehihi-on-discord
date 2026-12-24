@@ -3,7 +3,7 @@ import path from "path";
 import { logger } from "../utils/logger.js";
 import { loadConfig, sleep } from "../utils/config.js";
 import { getHistory, formatReactionsString } from "../core/history.js";
-import { getSavedImagesList } from "../media/images.js";
+import { getSavedImagesList, getSavedImage, getImageMimeType } from "../media/images.js";
 import { buildMemoryBlock, getTempMemory, setTempMemory, resetTempMemoryCounter } from "../core/memory.js";
 import { buildGuildEmojisBlock } from "../core/emojis.js";
 import { createGeminiProvider } from "./provider.js";
@@ -280,10 +280,13 @@ export async function classifyAutoRule(text, group, cfg = loadConfig()) {
 /**
  * Converts channel history entries into Gemini `contents` turns, ensuring the conversation
  * starts with a "user" turn so Gemini API never rejects leading "model" turns.
+ * Also returns `imageRefs` mapping short refs (`img1`, `img2`, ...) to cached image attachments
+ * so the model can save chat images unambiguously via `[SAVE_IMG: img1 | name]`.
  * @param {Array} history
- * @returns {Array<{ role: string, parts: Array }>}
+ * @returns {{ contents: Array<{ role: string, parts: Array }>, imageRefs: Array<{ id: string, filepath: string, filename: string, mimeType: string }> }}
  */
 function buildHistoryContents(history) {
+  const imageRefs = [];
   const contents = history.map((entry) => {
     const rxStr = entry.role === "user" ? formatReactionsString(entry.reactions) : "";
     const parts = [{ text: `${entry.text}${rxStr}` }];
@@ -299,9 +302,15 @@ function buildHistoryContents(history) {
         try {
           if (att.filepath && fs.existsSync(att.filepath)) {
             const buffer = fs.readFileSync(att.filepath);
-            parts.push({
-              text: `[File attached: ${att.filename || path.basename(att.filepath)}]`
-            });
+            const isImage = typeof att.mimeType === "string" && att.mimeType.startsWith("image/");
+            const displayName = att.filename || path.basename(att.filepath);
+            if (isImage) {
+              const id = `img${imageRefs.length + 1}`;
+              imageRefs.push({ id, filepath: att.filepath, filename: displayName, mimeType: att.mimeType });
+              parts.push({ text: `[File attached: ${displayName} (ref: ${id})]` });
+            } else {
+              parts.push({ text: `[File attached: ${displayName}]` });
+            }
             parts.push({
               inlineData: { data: buffer.toString("base64"), mimeType: att.mimeType }
             });
@@ -317,8 +326,42 @@ function buildHistoryContents(history) {
   while (contents.length > 1 && contents[0].role !== "user") {
     contents.shift();
   }
-  return contents;
+  return { contents, imageRefs };
 }
+
+function buildSavedImagesBlock() {
+  const savedImages = getSavedImagesList();
+  const listSection = savedImages.length > 0
+    ? `You currently have these images saved in your library:\n${savedImages.map(f => `- ${f}`).join("\n")}`
+    : "Your library is currently empty.";
+  return `\n\n--- YOUR SAVED IMAGES ---\n${listSection}\n- Save an image from chat or URL: [SAVE_IMG: ref_or_url | custom_name] (ref can be e.g. img1, filename, latest, or an https:// URL)\n- View saved image(s) with vision before replying: [VIEW_IMG: name] (repeat tag to inspect multiple)\n- Send saved image(s): [SEND_IMG: name] (repeat tag to send multiple at once)\n--- END SAVED IMAGES ---`;
+}
+
+function extractViewImgRequests(text) {
+  const requests = [];
+  const seen = new Set();
+  const regex = /\[VIEW_IMG:\s*([^\]]+)\]/gi;
+  let match;
+  while ((match = regex.exec(text || "")) !== null) {
+    const raw = match[1].trim();
+    if (!raw) continue;
+    const direct = getSavedImage(raw);
+    const items = direct
+      ? [raw]
+      : raw.split(/[,|]/).map(s => s.trim()).filter(Boolean);
+    for (const item of items) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        requests.push(item);
+      }
+    }
+  }
+  return requests;
+}
+
+const MAX_VIEW_ROUNDS = 2;
+const MAX_VIEW_IMAGES_PER_ROUND = 6;
 
 async function tryKeyPool(keys, poolLabel, modelsToTry, cfg, systemPrompt, contents, taskType, useSearch, reportedIssue, effortOverride = null) {
   for (let k = 0; k < keys.length; k++) {
@@ -352,13 +395,10 @@ async function tryKeyPool(keys, poolLabel, modelsToTry, cfg, systemPrompt, conte
 
 export async function generateReply(channelId, userText, guildId = null, guild = null, { onThinkingStart = null } = {}) {
   const history = getHistory(channelId);
-  const contents = buildHistoryContents(history);
+  const { contents, imageRefs } = buildHistoryContents(history);
 
   const memoryBlock = buildMemoryBlock(guildId, channelId);
-  const savedImages = getSavedImagesList();
-  const imagesBlock = savedImages.length > 0
-    ? `\n\n--- YOUR SAVED IMAGES ---\nYou currently have these images saved in your library:\n${savedImages.map(f => `- ${f}`).join("\n")}\nYou can send them using [SEND_IMG: name].\n--- END SAVED IMAGES ---`
-    : "\n\n--- YOUR SAVED IMAGES ---\nYour library is empty. You can save images using [SAVE_IMG: url | name].\n--- END SAVED IMAGES ---";
+  const imagesBlock = buildSavedImagesBlock();
   const emojisBlock = guild ? buildGuildEmojisBlock(guild) : "";
 
   const cfg = loadConfig();
@@ -522,100 +562,201 @@ export async function generateReply(channelId, userText, guildId = null, guild =
   const hardcodedKeys = getHardcodedApiKeys();
   const primaryProvider = hardcodedKeys.length > 0 ? getProviderForKey(hardcodedKeys[0]) : null;
   const extraHardcodedKeys = hardcodedKeys.slice(1);
+  const donatedKeys = getDonatedApiKeys();
   const hitRateLimitModels = [];
 
-  if (primaryProvider) {
-    for (let mIdx = 0; mIdx < orderedModels.length; mIdx++) {
-      const model = orderedModels[mIdx];
-      const hasMoreCandidates = mIdx < orderedModels.length - 1 || extraHardcodedKeys.length > 0 || getDonatedApiKeys().length > 0;
-      const maxAttemptsForModel = hasMoreCandidates ? 1 : MAX_RETRIES + 1;
-
-      for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
-        try {
-          recordModelRequest(model);
-          const config = prepareModelCall(model, cfg, SYSTEM_PROMPT, taskType, useSearch, effortOverride);
-          const rawResult = await primaryProvider.generateTextWithThoughts(model, contents, config);
-          recordModelSuccess(model);
-          const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
-          let finalReplyText = parsedText || "hmm, I got nothing 🤔";
-          if (reportedIssue && cfg.show_errors_in_chat !== false) {
-            finalReplyText = reportedIssue + finalReplyText;
-          }
-
-          const thinkingEffort = getThinkingEffort(model, cfg, effortOverride);
-          const rateLimitNotice = rateLimitNotes.length > 0 || hitRateLimitModels.length > 0
-            ? [...rateLimitNotes, ...(hitRateLimitModels.length > 0 ? [`⚠️ Hit rate limit on ${hitRateLimitModels.map(m => `\`${m}\``).join(", ")}; switched to \`${model}\`.`] : [])].join("\n")
-            : null;
-          return { text: finalReplyText, thoughts, model, thinkingEffort, failed: false, rateLimitNotice };
-        } catch (err) {
-          const limitInfo = recordModelError(model, err);
-          if (limitInfo.isRateLimit) {
-            if (!hitRateLimitModels.includes(model)) hitRateLimitModels.push(model);
-            if (!hasMoreCandidates && attempt < maxAttemptsForModel - 1) {
-              await sleep(retryDelays[attempt] || 4000);
-              continue;
-            }
-          }
-          logger.error(`[Router] ${taskType} task failed on ${model}. Error:`, err.message);
-          reportedIssue += `⚠️ *(Auto-Fallback: \`${taskType}\` task failed on \`${model}\`. Switching to next model...)*\n\n`;
-          break;
-        }
-      }
-    }
-  }
-
-  if (extraHardcodedKeys.length > 0) {
-    const extraResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", orderedModels, cfg, SYSTEM_PROMPT, contents, taskType, useSearch, reportedIssue, effortOverride);
-    if (extraResult) return extraResult;
-  }
-
-  const donatedKeys = getDonatedApiKeys();
-  if (donatedKeys.length > 0) {
-    logger.log(`[Router] Primary API key failed on ${taskType}. Attempting ${taskType} fallback with ${donatedKeys.length} donated key(s)...`);
-    const donatedResult = await tryKeyPool(donatedKeys, "Donated", orderedModels, cfg, SYSTEM_PROMPT, contents, taskType, useSearch, reportedIssue, effortOverride);
-    if (donatedResult) return donatedResult;
-  }
-
-  if (taskType !== "NORMAL" && !isPinnedModel) {
-    reportedIssue += `⚠️ *(Auto-Fallback: All \`${taskType}\` models failed. Falling back to \`NORMAL\` models...)*\n\n`;
-    const { healthy: healthyDef, limited: limitedDef } = partitionModelsByRateLimit(modelsDefault);
-    const orderedDefault = healthyDef.length > 0 ? healthyDef : limitedDef.map(l => l.model);
-
+  async function runModelTurn(turnContents, turnModels, turnEffortOverride) {
     if (primaryProvider) {
-      for (const model of orderedDefault) {
-        try {
-          logger.debug(`[Router] Attempting ultimate fallback model: ${model}`);
-          recordModelRequest(model);
-          const fallbackConfig = prepareModelCall(model, cfg, SYSTEM_PROMPT, "NORMAL", false, effortOverride);
-          const rawResult = await primaryProvider.generateTextWithThoughts(model, contents, fallbackConfig);
-          recordModelSuccess(model);
-          const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
-          let finalReplyText = parsedText || "hmm, I got nothing 🤔";
+      for (let mIdx = 0; mIdx < turnModels.length; mIdx++) {
+        const model = turnModels[mIdx];
+        const hasMoreCandidates = mIdx < turnModels.length - 1 || extraHardcodedKeys.length > 0 || donatedKeys.length > 0;
+        const maxAttemptsForModel = hasMoreCandidates ? 1 : MAX_RETRIES + 1;
 
-          if (reportedIssue && cfg.show_errors_in_chat !== false) {
-            finalReplyText = reportedIssue + finalReplyText;
+        for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
+          try {
+            recordModelRequest(model);
+            const config = prepareModelCall(model, cfg, SYSTEM_PROMPT, taskType, useSearch, turnEffortOverride);
+            const rawResult = await primaryProvider.generateTextWithThoughts(model, turnContents, config);
+            recordModelSuccess(model);
+            const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
+            let finalReplyText = parsedText || "hmm, I got nothing 🤔";
+            if (reportedIssue && cfg.show_errors_in_chat !== false) {
+              finalReplyText = reportedIssue + finalReplyText;
+            }
+
+            const thinkingEffort = getThinkingEffort(model, cfg, turnEffortOverride);
+            const rateLimitNotice = rateLimitNotes.length > 0 || hitRateLimitModels.length > 0
+              ? [...rateLimitNotes, ...(hitRateLimitModels.length > 0 ? [`⚠️ Hit rate limit on ${hitRateLimitModels.map(m => `\`${m}\``).join(", ")}; switched to \`${model}\`.`] : [])].join("\n")
+              : null;
+            return { text: finalReplyText, thoughts, model, thinkingEffort, failed: false, rateLimitNotice, imageRefs };
+          } catch (err) {
+            const limitInfo = recordModelError(model, err);
+            if (limitInfo.isRateLimit) {
+              if (!hitRateLimitModels.includes(model)) hitRateLimitModels.push(model);
+              if (!hasMoreCandidates && attempt < maxAttemptsForModel - 1) {
+                await sleep(retryDelays[attempt] || 4000);
+                continue;
+              }
+            }
+            logger.error(`[Router] ${taskType} task failed on ${model}. Error:`, err.message);
+            reportedIssue += `⚠️ *(Auto-Fallback: \`${taskType}\` task failed on \`${model}\`. Switching to next model...)*\n\n`;
+            break;
           }
-
-          const thinkingEffort = getThinkingEffort(model, cfg, effortOverride);
-          return { text: finalReplyText, thoughts, model, thinkingEffort, failed: false, rateLimitNotice: rateLimitNotes.join("\n") || null };
-        } catch (err) {
-          const limitInfo = recordModelError(model, err);
-          if (limitInfo.isRateLimit && !hitRateLimitModels.includes(model)) hitRateLimitModels.push(model);
-          logger.error(`[Router] Fallback default model ${model} failed. Error:`, err.message);
-          reportedIssue += `⚠️ *(Auto-Fallback: \`${model}\` failed...)*\n\n`;
         }
       }
     }
 
     if (extraHardcodedKeys.length > 0) {
-      const extraDefaultResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", orderedDefault, cfg, SYSTEM_PROMPT, contents, "NORMAL", false, reportedIssue, effortOverride);
-      if (extraDefaultResult) return extraDefaultResult;
+      const extraResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", turnModels, cfg, SYSTEM_PROMPT, turnContents, taskType, useSearch, reportedIssue, turnEffortOverride);
+      if (extraResult) return { ...extraResult, imageRefs };
     }
 
     if (donatedKeys.length > 0) {
-      logger.log(`[Router] Primary API key failed on NORMAL fallback. Attempting NORMAL fallback with ${donatedKeys.length} donated key(s)...`);
-      const donatedDefaultResult = await tryKeyPool(donatedKeys, "Donated", orderedDefault, cfg, SYSTEM_PROMPT, contents, "NORMAL", false, reportedIssue, effortOverride);
-      if (donatedDefaultResult) return donatedDefaultResult;
+      logger.log(`[Router] Primary API key failed on ${taskType}. Attempting ${taskType} fallback with ${donatedKeys.length} donated key(s)...`);
+      const donatedResult = await tryKeyPool(donatedKeys, "Donated", turnModels, cfg, SYSTEM_PROMPT, turnContents, taskType, useSearch, reportedIssue, turnEffortOverride);
+      if (donatedResult) return { ...donatedResult, imageRefs };
+    }
+
+    if (taskType !== "NORMAL" && !isPinnedModel) {
+      reportedIssue += `⚠️ *(Auto-Fallback: All \`${taskType}\` models failed. Falling back to \`NORMAL\` models...)*\n\n`;
+      const { healthy: healthyDef, limited: limitedDef } = partitionModelsByRateLimit(modelsDefault);
+      const orderedDefault = healthyDef.length > 0 ? healthyDef : limitedDef.map(l => l.model);
+
+      if (primaryProvider) {
+        for (const model of orderedDefault) {
+          try {
+            logger.debug(`[Router] Attempting ultimate fallback model: ${model}`);
+            recordModelRequest(model);
+            const fallbackConfig = prepareModelCall(model, cfg, SYSTEM_PROMPT, "NORMAL", false, turnEffortOverride);
+            const rawResult = await primaryProvider.generateTextWithThoughts(model, turnContents, fallbackConfig);
+            recordModelSuccess(model);
+            const { text: parsedText, thoughts } = parseReplyWithThoughts(rawResult, model);
+            let finalReplyText = parsedText || "hmm, I got nothing 🤔";
+
+            if (reportedIssue && cfg.show_errors_in_chat !== false) {
+              finalReplyText = reportedIssue + finalReplyText;
+            }
+
+            const thinkingEffort = getThinkingEffort(model, cfg, turnEffortOverride);
+            return { text: finalReplyText, thoughts, model, thinkingEffort, failed: false, rateLimitNotice: rateLimitNotes.join("\n") || null, imageRefs };
+          } catch (err) {
+            const limitInfo = recordModelError(model, err);
+            if (limitInfo.isRateLimit && !hitRateLimitModels.includes(model)) hitRateLimitModels.push(model);
+            logger.error(`[Router] Fallback default model ${model} failed. Error:`, err.message);
+            reportedIssue += `⚠️ *(Auto-Fallback: \`${model}\` failed...)*\n\n`;
+          }
+        }
+      }
+
+      if (extraHardcodedKeys.length > 0) {
+        const extraDefaultResult = await tryKeyPool(extraHardcodedKeys, "Hardcoded", orderedDefault, cfg, SYSTEM_PROMPT, turnContents, "NORMAL", false, reportedIssue, turnEffortOverride);
+        if (extraDefaultResult) return { ...extraDefaultResult, imageRefs };
+      }
+
+      if (donatedKeys.length > 0) {
+        logger.log(`[Router] Primary API key failed on NORMAL fallback. Attempting NORMAL fallback with ${donatedKeys.length} donated key(s)...`);
+        const donatedDefaultResult = await tryKeyPool(donatedKeys, "Donated", orderedDefault, cfg, SYSTEM_PROMPT, turnContents, "NORMAL", false, reportedIssue, turnEffortOverride);
+        if (donatedDefaultResult) return { ...donatedDefaultResult, imageRefs };
+      }
+    }
+
+    return null;
+  }
+
+  let activeContents = [...contents];
+  let activeModels = orderedModels;
+  let activeEffort = effortOverride;
+  let lastResult = null;
+  const viewedFiles = new Set();
+
+  for (let round = 0; round <= MAX_VIEW_ROUNDS; round++) {
+    reportedIssue = "";
+    const result = await runModelTurn(activeContents, activeModels, activeEffort);
+    if (!result) {
+      if (lastResult) {
+        // Vision follow-up failed; strip any [VIEW_IMG] tags from prior text or fail cleanly
+        return {
+          ...lastResult,
+          text: String(lastResult.text || "").replace(/\[VIEW_IMG:\s*[^\]]+\]/gi, "").trim() || "⚠️ *Couldn't load the saved image(s) for viewing.*",
+          imageRefs,
+        };
+      }
+      break;
+    }
+
+    lastResult = result;
+    const requested = extractViewImgRequests(result.text);
+    if (requested.length === 0 || round === MAX_VIEW_ROUNDS) {
+      const cleaned = String(result.text || "").replace(/\[VIEW_IMG:\s*[^\]]+\]/gi, "").trim();
+      return { ...result, text: cleaned || "hmm, I got nothing 🤔", imageRefs };
+    }
+
+    const followUpParts = [];
+    const loadedNames = [];
+    const missingNames = [];
+    const limitedRequests = requested.slice(0, MAX_VIEW_IMAGES_PER_ROUND);
+
+    for (const name of limitedRequests) {
+      const imgPath = getSavedImage(name);
+      if (!imgPath || !fs.existsSync(imgPath)) {
+        missingNames.push(name);
+        continue;
+      }
+      const base = path.basename(imgPath);
+      if (viewedFiles.has(imgPath)) {
+        followUpParts.push({ text: `[Saved image "${base}" was already shown above.]` });
+        continue;
+      }
+      try {
+        const buffer = fs.readFileSync(imgPath);
+        const mimeType = getImageMimeType(imgPath);
+        followUpParts.push({ text: `[Viewing saved image: ${base}]` });
+        followUpParts.push({ inlineData: { data: buffer.toString("base64"), mimeType } });
+        viewedFiles.add(imgPath);
+        loadedNames.push(base);
+      } catch (err) {
+        logger.warn(`[ViewImg] Failed to read saved image ${base}:`, err.message);
+        missingNames.push(name);
+      }
+    }
+
+    if (missingNames.length > 0) {
+      const available = getSavedImagesList();
+      followUpParts.push({
+        text: `[Could not find/read saved image(s): ${missingNames.join(", ")}. Available library files: ${available.length > 0 ? available.join(", ") : "(empty)"}.]`,
+      });
+    }
+
+    if (requested.length > MAX_VIEW_IMAGES_PER_ROUND) {
+      followUpParts.push({
+        text: `[Note: Only the first ${MAX_VIEW_IMAGES_PER_ROUND} images were loaded in this round.]`,
+      });
+    }
+
+    followUpParts.push({
+      text: `[System: Now use what you see above to answer the user's latest message naturally. Do NOT repeat [VIEW_IMG] for images already shown. You can send images using [SEND_IMG: filename] (repeat tag for multiple).]`,
+    });
+
+    logger.log(`[ViewImg] Round ${round + 1}/${MAX_VIEW_ROUNDS}: loaded ${loadedNames.length} image(s) (${loadedNames.join(", ") || "none"})${missingNames.length ? `; missing: ${missingNames.join(", ")}` : ""}`);
+
+    activeContents = [
+      ...activeContents,
+      { role: "model", parts: [{ text: result.text }] },
+      { role: "user", parts: followUpParts },
+    ];
+
+    // If routing originally had no attachments and picked a rule requiring hasAttachments: false,
+    // re-resolve with hasAttachments: true so vision-capable models are selected.
+    if (!routeContext.hasAttachments && !isPinnedModel && !explicitForced && loadedNames.length > 0) {
+      const groupName = effectiveMode === "group" && effectiveTarget ? effectiveTarget : "auto";
+      const visionRes = resolveRoutingGroupModels(groupName, { ...routeContext, hasAttachments: true }, cfg, registry);
+      if (visionRes.models.length > 0) {
+        const { healthy: vh, limited: vl } = partitionModelsByRateLimit(visionRes.models);
+        activeModels = vh.length > 0 ? [...vh, ...vl.map(l => l.model)] : vl.map(l => l.model);
+        if (visionRes.thinkingEffort && visionRes.thinkingEffort !== "auto") {
+          activeEffort = activeEffort || visionRes.thinkingEffort;
+        }
+      }
     }
   }
 
@@ -626,7 +767,7 @@ export async function generateReply(channelId, userText, guildId = null, guild =
   const fatalMsg = (cfg.show_errors_in_chat === false)
     ? "⚠️ *[All models failed - check logs]* I had an error with all available models. Out of tokens or quota! 🤦‍♂️"
     : reportedIssue + "I had an error with all available models. Out of tokens or quota! 🤦‍♂️";
-  return { text: fatalMsg, thoughts: "", model: "none", failed: true, rateLimitNotice };
+  return { text: fatalMsg, thoughts: "", model: "none", failed: true, rateLimitNotice, imageRefs };
 }
 
 /**
@@ -642,13 +783,10 @@ export async function generateComparisonReply(channelId, userText, guildId = nul
   }
 
   const history = getHistory(channelId);
-  const contents = buildHistoryContents(history);
+  const { contents } = buildHistoryContents(history);
 
   const memoryBlock = buildMemoryBlock(guildId, channelId);
-  const savedImages = getSavedImagesList();
-  const imagesBlock = savedImages.length > 0
-    ? `\n\n--- YOUR SAVED IMAGES ---\nYou currently have these images saved in your library:\n${savedImages.map(f => `- ${f}`).join("\n")}\nYou can send them using [SEND_IMG: name].\n--- END SAVED IMAGES ---`
-    : "\n\n--- YOUR SAVED IMAGES ---\nYour library is empty. You can save images using [SAVE_IMG: url | name].\n--- END SAVED IMAGES ---";
+  const imagesBlock = buildSavedImagesBlock();
   const emojisBlock = guild ? buildGuildEmojisBlock(guild) : "";
 
   const SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + memoryBlock + imagesBlock + emojisBlock;
